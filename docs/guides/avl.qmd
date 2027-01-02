@@ -209,7 +209,7 @@ airplane.analysis_specific_options[asb.AVL] = {
 The arguments of `asb.AVL` itself:
 
 - **`timeout`** is the time limit, only 5 seconds by default. AVL is fast, but on a busy computer or with many vortices, it can need more. So we use 60 seconds here. If 60 seconds are not enough either, look for a mistake in the geometry.
-- **`ground_effect=True`** mirrors the airplane at the ground, for takeoff and landing. `ground_effect_height` is the height of the ground in the coordinates of the airplane, so it is negative if the ground is below the origin.
+- **`ground_effect_height`** mirrors the airplane at the ground, for takeoff and landing. It is the height of the ground in the coordinates of the airplane, so it is negative if the ground is below the origin.
 - **`verbose=True`** shows what AVL prints, and **`working_directory="my_folder"`** keeps all files. Use both if a run fails.
 
 ## Use AVL by hand

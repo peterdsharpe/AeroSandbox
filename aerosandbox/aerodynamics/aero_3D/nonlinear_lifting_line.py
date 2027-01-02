@@ -4,6 +4,7 @@ from aerosandbox import ImplicitAnalysis, Opti
 from aerosandbox._renamed import OldMember
 from aerosandbox.common import (
     _Default,
+    _run_again_if_changed,
     _is_captured,
     _runs_on_batches,
     _solve_at_reference,
@@ -33,7 +34,9 @@ from aerosandbox.aerodynamics.aero_3D.airfoil_stack import (
 from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _DrawBackend,
     _compute_chordwise_leg_loads,
+    _check_run_symmetric,
     _get_points_on_strip,
+    _get_single_operating_point,
     _get_single_reference_point,
     _relative_to,
 )
@@ -154,7 +157,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         op_point: OperatingPoint,
         xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
-        run_symmetric_if_possible: bool = False,
+        run_symmetric_if_possible: bool | None = None,
         verbose: bool = False,
         spanwise_resolution: int = 8,
         spanwise_spacing_function: Callable[
@@ -185,10 +188,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             For several loading states, a batch that broadcasts with the operating point: points of shape
             (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
             shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
-        run_symmetric_if_possible : bool
-            If this flag is True and the problem formulation is XZ-symmetric, the solver will
-            attempt to exploit the symmetry. This results in roughly half the number of governing
-            equations.
+        run_symmetric_if_possible : bool | None
+            Deprecated, and works until version 6 with False: leave it out. True was never implemented, and raises.
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
@@ -262,19 +263,7 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
 
-        ### Determine whether you should run the problem as symmetric
-        self.run_symmetric = False
-        if run_symmetric_if_possible:
-            raise NotImplementedError("LL with symmetry detection not yet implemented!")
-            # try:
-            #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta_deg == 0 and
-            #             self.op_point.p == 0 and
-            #             self.op_point.r == 0 and
-            #             self.airplane.is_entirely_symmetric()
-            #     )
-            # except RuntimeError:  # Required because beta, p, r, etc. may be non-numeric (e.g. opti variables)
-            #     pass
+        _check_run_symmetric(type(self).__name__, run_symmetric_if_possible)
 
     def __repr__(self):
         return (
@@ -1128,21 +1117,17 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
             geometry axes.
         vortex_strengths : np.ndarray | None
             The strength of each horseshoe vortex. If None, uses
-            `NonlinearLiftingLine.vortex_strengths` (which requires that the analysis has already
-            been run).
+            `NonlinearLiftingLine.vortex_strengths`, from the last `run()`, which runs again if an input changed since.
 
         Returns
         -------
         np.ndarray
             A Nx3 of the induced velocity at those points. Given in geometry axes.
         """
+        _get_single_operating_point(self.op_point, "The velocity field of NonlinearLiftingLine")
+        _run_again_if_changed(self)
         if vortex_strengths is None:
-            try:
-                vortex_strengths = self.vortex_strengths
-            except AttributeError:
-                raise ValueError(
-                    "`NonlinearLiftingLine.vortex_strengths` doesn't exist, so you need to pass in the `vortex_strengths` parameter."
-                )
+            vortex_strengths = self.vortex_strengths
 
         u_induced, v_induced, w_induced = calculate_induced_velocity_horseshoe(
             x_field=_as_column(points[:, 0]),
@@ -1269,6 +1254,8 @@ class NonlinearLiftingLine(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, 
         pyvista.Plotter | plotly.graph_objects.Figure
             The figure.
         """
+        _get_single_operating_point(self.op_point, "NonlinearLiftingLine.draw()")
+        _run_again_if_changed(self)
         if show_kwargs is None:
             show_kwargs = {}
 

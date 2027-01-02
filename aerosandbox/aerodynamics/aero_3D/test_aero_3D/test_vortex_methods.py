@@ -611,10 +611,9 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
     )
     # Both parts of the drag are taken along the wind that each strip meets, that of the changed freestream here; `D`
     # along the wind axis of `op_point`, so it also holds the field's tilt of the lift
-    if AnalysisClass is not asb.VortexLatticeMethod:
-        for key in ("D_induced", "D_profile"):
-            assert aero[key] == pytest.approx(in_changed_freestream[key], rel=1e-10)
-        assert aero["D"] != pytest.approx(aero["D_induced"] + aero["D_profile"], rel=1e-3)
+    for key in ("D_induced", "D_profile"):
+        assert aero[key] == pytest.approx(in_changed_freestream[key], rel=1e-10)
+    assert aero["D"] != pytest.approx(aero["D_induced"] + aero["D_profile"], rel=1e-3)
 
     # A batch: each operating point with the same field
     batch = analyze(
@@ -625,7 +624,7 @@ def test_added_velocity_like_a_change_of_the_freestream(AnalysisClass):
         **options,
     )
     in_batch = batch.run()
-    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn"):
+    for key in ("CL", "CD", "CY", "Cl", "Cm", "Cn", "D_induced", "D_profile"):
         assert in_batch[key][0] == pytest.approx(aero[key], rel=1e-10)
 
     # Without moments of the sections, whose force in rotation the field does not give (see
@@ -981,6 +980,43 @@ def test_options_are_given_by_name(Analysis, fourth):
         analysis = Analysis(airplane, op_point, None)
         with pytest.raises(TypeError, match="give `alpha`, `beta`, `p`, `q`, `r` by name"):
             analysis.run_with_stability_derivatives(True, False)
+
+
+@pytest.mark.parametrize("Analysis", ANALYSES)
+def test_run_symmetric_if_possible_is_deprecated(Analysis):
+    """It never did anything: False works until version 6, with a warning, and True raises, as in 4.6, naming the class."""
+    airplane, op_point = make_airplane(), asb.OperatingPoint(velocity=20)
+    with pytest.warns(DeprecationWarning, match="leave it out"):
+        Analysis(airplane, op_point, run_symmetric_if_possible=False)
+    with pytest.raises(NotImplementedError, match=f"^{Analysis.__name__}\\(\\): .* Leave it out"):
+        Analysis(airplane, op_point, run_symmetric_if_possible=True)
+
+
+@pytest.mark.parametrize("AnalysisClass", ANALYSES)
+def test_queries_after_a_change_of_the_inputs(AnalysisClass):
+    """
+    What reads the results of the last run, such as `get_spanwise_loads()` and the velocity field, runs again once an
+    input changed since, also one inside the operating point, and only then.
+    """
+    airplane, point = make_airplane(), np.array([[0.5, 0.3, 0.1]])
+    fresh = analyze(AnalysisClass, airplane, alpha_deg=8)
+    expected = fresh.get_spanwise_loads()["root_bending_moment"], fresh.get_velocity_at_points(point)
+    for change in (
+        lambda analysis: setattr(analysis, "op_point", asb.OperatingPoint(velocity=20, alpha_deg=8)),
+        lambda analysis: setattr(analysis.op_point, "alpha_deg", 8),
+    ):
+        analysis = analyze(AnalysisClass, airplane, alpha_deg=4)
+        analysis.run()
+        strengths = analysis.vortex_strengths
+        before = analysis.get_spanwise_loads()["root_bending_moment"]
+        analysis.get_velocity_at_points(point)
+        assert analysis.vortex_strengths is strengths  # The same run
+        change(analysis)
+        loads = analysis.get_spanwise_loads()
+        assert loads["root_bending_moment"] == pytest.approx(expected[0], rel=1e-12)
+        assert loads["root_bending_moment"] != pytest.approx(before, rel=0.1)
+        analysis.op_point.alpha_deg = 8.0  # Another number
+        assert analysis.get_velocity_at_points(point) == pytest.approx(expected[1], rel=1e-12)
 
 
 @pytest.mark.parametrize("Analysis", [asb.AeroBuildup, *ANALYSES])

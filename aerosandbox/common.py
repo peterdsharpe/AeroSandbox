@@ -15,6 +15,7 @@ from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
 from collections.abc import Sequence
+import contextlib
 import contextvars
 import copy
 import functools
@@ -685,14 +686,18 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
                     "as its results have the shapes that a run gives."
                 )
             _check_arrays_in_airplane(self, shape)
+            _last_runs.pop(id(self), None)  # Until it ran (what it keeps from a batch is of no run at its inputs, but of one)
             if batch.is_as_given(batch_axes(self)):
-                return method(self, *args, **kwargs)
+                results = method(self, *args, **kwargs)
+                _record_run(self)
+                return results
 
             def run(analysis):
                 return method(analysis, *args, **kwargs)
 
             if n == 1:
                 results = _stack([batch.run_at_its_point(run)])
+                _record_run(self)
             elif batch_axes(self) == 0:
                 results = _stack([run(batch.part(i)) for i in range(n)])
             elif not batch.deflections or _takes_deflections(self):
@@ -724,6 +729,80 @@ def _runs_on_batches(one_at_a_time: bool | Callable[[Any], bool] = False) -> Cal
         return _fits_once(wrapped)
 
     return decorate
+
+
+# The inputs of each analysis at its last run, by `id()`, whose results it keeps for later queries (see `_record_run()`)
+_last_runs: dict[int, tuple[weakref.ref, list]] = {}
+# The analyses whose inputs were checked, inside a method that reads what they kept many times (see `_inputs_held()`)
+_held: contextvars.ContextVar[frozenset[int]] = contextvars.ContextVar("held", default=frozenset())
+
+
+def _add_inputs(x: Any, inputs: list) -> None:
+    """
+    Add to `inputs` what is in `x`, for `_record_run()`: each object, number and name in it, and in those of the objects in
+    it, but for their results (`_results`) and the contents of read-only parts, which can't change (see `_read_only`).
+    """
+    inputs.append(x)
+    if isinstance(x, AeroSandboxObject):
+        if not _is_read_only(x):
+            _add_attributes(x, inputs)
+    elif isinstance(x, dict):
+        for key, value in x.items():
+            inputs.append(key)
+            _add_inputs(value, inputs)
+    elif isinstance(x, (list, tuple)):
+        for value in x:
+            _add_inputs(value, inputs)
+
+
+def _add_attributes(obj: "AeroSandboxObject", inputs: list) -> None:
+    """Add to `inputs` the names and values of the attributes of an object but its results, for `_record_run()`."""
+    results = _get_result_attributes(type(obj))
+    for name, value in vars(obj).items():
+        if name not in results:
+            inputs.append(name)
+            _add_inputs(value, inputs)
+
+
+def _record_run(analysis: "AeroSandboxObject") -> None:
+    """
+    Record the inputs of an analysis that ran, after the run: those that its results, which it keeps as attributes
+    (`_results`), follow from. `_run_again_if_changed()` compares them by identity, which sees each input set since, also
+    in the objects that it holds, such as `analysis.op_point.alpha_deg = 8`. (Not a change inside an array.)
+    """
+    key = id(analysis)
+    inputs: list = []
+    _add_attributes(analysis, inputs)
+    _last_runs[key] = (weakref.ref(analysis, lambda reference: _last_runs.pop(key, None)), inputs)
+
+
+def _run_again_if_changed(analysis: Any) -> None:
+    """
+    Run an analysis again, for a method that reads what it kept from its last run, such as `get_spanwise_loads()`, if it
+    has not run since its inputs changed (or since it was copied or loaded): what follows from its inputs is of its inputs.
+    """
+    if id(analysis) in _held.get():
+        return
+    entry = _last_runs.get(id(analysis))
+    if entry is not None and entry[0]() is analysis:
+        inputs: list = []
+        _add_attributes(analysis, inputs)
+        if len(inputs) == len(entry[1]) and all(a is b for a, b in zip(inputs, entry[1])):
+            return
+    analysis.run()
+
+
+@contextlib.contextmanager
+def _inputs_held(analysis: Any) -> Iterator[None]:
+    """
+    Skip `_run_again_if_changed()` of an analysis inside: for a method that checked it, and then reads what the analysis
+    kept many times, as the steps of a streamline do, while its inputs stay as they are.
+    """
+    token = _held.set(_held.get() | {id(analysis)})
+    try:
+        yield
+    finally:
+        _held.reset(token)
 
 
 @functools.lru_cache

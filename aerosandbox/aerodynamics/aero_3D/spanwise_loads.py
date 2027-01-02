@@ -40,7 +40,7 @@ from aerosandbox.aerodynamics.aero_3D.sweep_theory import (
     _straighten_lifting_line,
     _unite,
 )
-from aerosandbox.common import _Batch, _Results, _user_stacklevel, _get_numbers
+from aerosandbox.common import _Batch, _Results, _run_again_if_changed, _user_stacklevel, _get_numbers
 from aerosandbox.geometry import Airfoil, ControlSurface, Wing
 from aerosandbox.geometry.airfoil.airfoil import ModelSize
 from aerosandbox.geometry.airplane import _index_of_wing
@@ -1053,8 +1053,9 @@ class _SpanwiseLoads:
         Compute the loads along the span of a wing: local lift coefficients, lift per meter of span,
         shear, bending moment, torque, and more.
 
-        Runs the analysis first, if it has not been run yet. If you change the analysis afterwards,
-        such as its `op_point`, call `run()` again before this.
+        Uses the results of the last `run()`, and runs the analysis first if it has not run since its inputs were set,
+        such as by `analysis.op_point = ...` or `analysis.op_point.alpha_deg = 8`. (A change inside an array, such as
+        `op_point.alpha_deg[0] = 8`, is not seen: call `run()` then.)
 
         Parameters
         ----------
@@ -1195,9 +1196,7 @@ class _SpanwiseLoads:
                 }
             )
 
-        # An analysis that was run and saved before AeroSandbox 4.3.0 has no `_strip_centers`.
-        if not (hasattr(self, "forces_geometry") and hasattr(self, "_strip_centers")):
-            self.run()
+        _run_again_if_changed(self)
 
         ### Find the strips
         wings = self.airplane.wings

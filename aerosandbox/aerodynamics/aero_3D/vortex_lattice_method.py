@@ -3,9 +3,9 @@ from aerosandbox._callers import _user_stacklevel
 import aerosandbox.numpy as np
 from aerosandbox.numpy.typing import PointLike, Scalar
 from aerosandbox import ExplicitAnalysis
-from aerosandbox.common import _Default, _runs_on_batches
+from aerosandbox.common import _Default, _run_again_if_changed, _runs_on_batches
 from aerosandbox.geometry import Airplane, Wing, WingXSec
-from aerosandbox.numpy._dispatch import convert_like, hold
+from aerosandbox.numpy._dispatch import check_at_solution, convert_like, hold
 from aerosandbox.geometry._common import stack_attribute
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.aerodynamics.aero_3D.singularities.uniform_strength_horseshoe_singularities import (
@@ -18,6 +18,8 @@ from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import (
     _add_velocities,
     _add_velocity_field,
     _arms,
+    _check_ground_effect,
+    _check_run_symmetric,
     _components,
     _compute_chordwise_leg_loads,
     _compute_filament_loads,
@@ -48,6 +50,7 @@ from aerosandbox.aerodynamics.aero_3D.stability_derivatives import (
     _prepares_airplane,
     _StabilityDerivatives,
 )
+import functools
 from itertools import pairwise
 from typing import Any, Callable, Sequence
 import warnings
@@ -83,6 +86,32 @@ def _join_panels(values: list) -> np.ndarray:
     return np.concatenate(values, axis=-1)
 
 
+def _flow_from_behind(analysis_name: str, *values: onp.ndarray) -> str | None:
+    """
+    For `np._dispatch.check_at_solution()` in `VortexLatticeMethod._solve()`: where the flow at the collocation points
+    meets the trailing edge first, with the values of its components u, v and w, each N x K for N panels and K operating
+    points, and of the front left, front right, back left and back right corners of the panels, each N x 3. Beyond 5
+    degrees from the normal to the chord, as in `sweep_theory._check_flow_along_lifting_lines()`, so that a flow at right
+    angles to it, as in a sideslip of 90 degrees, does not count.
+    """
+    velocities = onp.stack(onp.broadcast_arrays(*values[:3]), axis=-1)  # N x K x 3
+    front_left, front_right, back_left, back_right = (onp.asarray(x) for x in values[3:])
+    chords = onp.expand_dims(back_left + back_right - front_left - front_right, 1)  # N x 1 x 3
+    along = onp.sum(velocities * chords, axis=-1)
+    bound = onp.sin(onp.radians(5)) ** 2 * onp.sum(velocities**2, axis=-1) * onp.sum(chords**2, axis=-1)
+    behind = (along < 0) & (along**2 > bound)
+    if not onp.any(behind):
+        return None
+    where = f"at {onp.sum(onp.any(behind, axis=1))} of {behind.shape[0]} panels"
+    if behind.shape[1] > 1:
+        where += f" in {onp.sum(onp.any(behind, axis=0))} of {behind.shape[1]} operating points"
+    return (
+        f"{analysis_name}: {where}, the air meets the trailing edge first, as at an angle of attack or sideslip beyond "
+        "90 degrees. A vortex lattice gives the lift of forward flight there, of the wrong sign, so its results are "
+        "wrong. `LiftingLine`, `NonlinearLiftingLine` and `AeroBuildup` model this flow."
+    )
+
+
 class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, ExplicitAnalysis):
     """
     A vortex lattice method, which gives the lift distribution and the induced drag of wings.
@@ -104,6 +133,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
     It leaves out stall (the lift keeps rising with the angle of attack), fuselages, propulsors and
     wave drag. `AeroBuildup` and `LiftingLine` include stall, fuselages and wave drag.
+    Nor does it model air that meets the trailing edges first, as at an angle of attack or sideslip beyond 90 degrees:
+    there it gives the lift of forward flight, of the wrong sign, and warns.
 
     Compressibility is included with the Prandtl-Glauert equation, as in AVL. This holds for thin
     wings without shock waves: above a Mach number of about 0.7 (more if the wing is swept), the
@@ -162,7 +193,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         op_point: OperatingPoint,
         xyz_ref: PointLike | Sequence[Any] | None = None,
         *,
-        run_symmetric_if_possible: bool = False,
+        run_symmetric_if_possible: bool | None = None,
         verbose: bool = False,
         spanwise_resolution: int = 10,
         spanwise_spacing_function: Callable[
@@ -174,7 +205,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         ] = np.cosspace,
         vortex_core_radius: float = 1e-8,
         align_trailing_vortices_with_wind: bool = False,
-        ground_effect: bool = False,
+        ground_effect: bool | None = None,
         ground_effect_height: Scalar | None = None,
         free_surface_height: float | None = None,
         include_profile_drag: bool = False,
@@ -198,10 +229,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             For several loading states, a batch that broadcasts with the operating point: points of shape
             (..., 3), such as (2, 1, 3), or [x, y, z] with arrays, as `mass_props.xyz_cg` gives them. (An array of
             shape (3, 3) is an error, as version 4 read it otherwise: give three points as `list(points.T)`.)
-        run_symmetric_if_possible : bool
-            If this flag is True and the problem formulation is XZ-symmetric, the solver will
-            attempt to exploit the symmetry. This results in roughly half the number of governing
-            equations.
+        run_symmetric_if_possible : bool | None
+            Deprecated, and works until version 6 with False: leave it out. True was never implemented, and raises.
         verbose : bool
             If True, prints progress messages during the analysis.
         spanwise_resolution : int
@@ -238,13 +267,13 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             If True, trailing vortex legs are aligned with the freestream direction; if False,
             they extend in the +x (geometry axes) direction. The latter gives a more accurate lift: with
             aligned vortices, it is about 2% too high at an angle of attack of 10 degrees, and 5% at 15.
-        ground_effect : bool
-            If True, models ground effect, as `asb.AVL` does: with a mirror image of the airplane
-            below the ground.
+        ground_effect : bool | None
+            Deprecated, and works until version 6 with `ground_effect_height`: leave it out, as the height alone turns
+            the ground on.
         ground_effect_height : Scalar | None
-            The z-location of the ground, in geometry axes [m]. For example, use -3 if the origin of
-            the airplane's geometry is 3 meters above the ground. Needed if `ground_effect` is True.
-            The ground is parallel to the x-y plane of the geometry axes at any angle of
+            The z-location of the ground, in geometry axes [m], which models ground effect, as `asb.AVL` does: with a
+            mirror image of the airplane below the ground. For example, use -3 if the origin of the airplane's
+            geometry is 3 meters above the ground. By default, there is no ground. The ground is parallel to the x-y plane of the geometry axes at any angle of
             attack. So if the tail of a pitched airplane comes much closer to the ground, pitch the
             geometry instead of changing `alpha_deg`.
         free_surface_height : float | None
@@ -309,7 +338,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         self.chordwise_spacing_function = chordwise_spacing_function
         self.vortex_core_radius = vortex_core_radius
         self.align_trailing_vortices_with_wind = align_trailing_vortices_with_wind
-        self.ground_effect = ground_effect
+        self.ground_effect = _check_ground_effect(type(self).__name__, ground_effect, ground_effect_height)
         self.ground_effect_height = ground_effect_height
         self.free_surface_height = free_surface_height
         self.include_profile_drag = include_profile_drag
@@ -317,33 +346,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         self.xtr_upper = xtr_upper
         self.xtr_lower = xtr_lower
 
-        if ground_effect_height is not None and not ground_effect:
-            raise ValueError("`ground_effect_height` needs `ground_effect=True`.")
-        if ground_effect and ground_effect_height is None:
+        if self.ground_effect and free_surface_height is not None:
             raise ValueError(
-                "With `ground_effect=True`, give the z-location of the ground, in geometry axes, as "
-                "`ground_effect_height`."
+                "`ground_effect_height` and `free_surface_height` can't be used together."
             )
-        if ground_effect and free_surface_height is not None:
-            raise ValueError(
-                "`ground_effect` and `free_surface_height` can't be used together."
-            )
-
-        ### Determine whether you should run the problem as symmetric
-        self.run_symmetric = False
-        if run_symmetric_if_possible:
-            raise NotImplementedError(
-                "VLM with symmetry detection not yet implemented!"
-            )
-            # try:
-            #     self.run_symmetric = (  # Satisfies assumptions
-            #             self.op_point.beta_deg == 0 and
-            #             self.op_point.p == 0 and
-            #             self.op_point.r == 0 and
-            #             self.airplane.is_entirely_symmetric()
-            #     )
-            # except RuntimeError:  # Required because beta, p, r, etc. may be non-numeric (e.g. opti variables)
-            #     pass
+        _check_run_symmetric(type(self).__name__, run_symmetric_if_possible)
 
     def __repr__(self):
         return (
@@ -391,6 +398,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             - 'D_profile', the profile drag [N]: 0 without `include_profile_drag=True`
             - 'D_induced', the rest of the drag [N]
             - 'CD_profile', 'CD_induced', their coefficients [-]
+            With `added_velocity`, both parts of the drag are taken along the wind that each panel meets, of the
+            freestream and the field, and 'D' along the wind axis of `op_point`, as in `LiftingLine`. So 'D' also holds
+            the field's tilt of the forces, and differs from 'D_induced' + 'D_profile' by that.
 
             Nondimensional values are nondimensionalized using reference values in the
             VortexLatticeMethod.airplane object.
@@ -694,7 +704,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
     def _solve(
         self, op_points: list[OperatingPoint]
-    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]:
+    ) -> list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray] | None]]:
         """
         Solve for the flow at some operating points, with one influence matrix for each Mach number.
 
@@ -706,10 +716,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         Returns
         -------
-        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]]]
+        list[tuple[np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray] | None]]
             For each of `op_points`, the vortex strengths [m^2/s], the force [N] on each panel and its
-            moment about `xyz_ref` [Nm], and the freestream velocity at each collocation point, with
-            `added_velocity` [m/s], the last three as lists of the components in geometry axes. Each
+            moment about `xyz_ref` [Nm], the freestream velocity at each collocation point, with
+            `added_velocity` [m/s], and with `added_velocity` (else None), the direction of the wind that each panel
+            meets, of the freestream and the field, the last four as lists of the components in geometry axes. Each
             is an N x K array, for N panels and an operating point of length K.
         """
         ##### Setup Operating Point
@@ -751,6 +762,11 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             ],
             axis=1,
         )
+
+        # Where the air meets the trailing edge first, the lattice gives the lift of forward flight: see `_flow_from_behind()`
+        corners = [self.front_left_vertices, self.front_right_vertices, self.back_left_vertices, self.back_right_vertices]
+        for velocities in freestream_velocities:
+            check_at_solution(functools.partial(_flow_from_behind, type(self).__name__), *velocities, *corners)
 
         ##### Calculate Vortex Strengths
         # Columns of `freestream_influences` with the same Mach number share one influence matrix.
@@ -940,6 +956,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
                     [a + b + c for a, b, c in zip(bound_forces, leg_forces, force_changes)],
                     [a + b + c for a, b, c in zip(bound_moments, leg_moments, moment_changes)],
                     freestream_velocities_of_point,
+                    None if self.added_velocity is None else drag_direction,
                 )
             )
 
@@ -1160,7 +1177,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
     def _save_solution(
         self,
         solution: tuple[
-            np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray]
+            np.ndarray, list[np.ndarray], list[np.ndarray], list[np.ndarray], list[np.ndarray] | None
         ],
     ) -> dict[str, Any]:
         """
@@ -1168,7 +1185,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
         Takes one element of the output of `_solve()`, and returns the output of `run()`.
         """
-        vortex_strengths, forces, moments, freestream_velocities = solution
+        vortex_strengths, forces, moments, freestream_velocities, winds = solution
+        inviscid_forces = forces
 
         if self.include_profile_drag:
             profile_forces, profile_moments = self._compute_profile_drag(forces)
@@ -1209,7 +1227,17 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         moment_geometry = total(self.moments_geometry)
 
         other_results = {}
-        if self.include_profile_drag:
+        if winds is not None:
+            # With `added_velocity`, each panel's drag along the wind that it meets, of the freestream and the field (not
+            # the rotation), as in `LiftingLine`. So `D` also holds the field's tilt of the forces.
+            def drag_along_winds(vectors):
+                drag = np.reshape(np.sum(sum(np.multiply(f, d) for f, d in zip(vectors, winds)), axis=0), -1)
+                return drag if vectorized else drag[0]
+
+            other_results["D_induced"] = drag_along_winds(inviscid_forces)
+            if self.include_profile_drag:
+                other_results["D_profile"] = drag_along_winds(profile_forces)
+        elif self.include_profile_drag:
             profile_force = total(pack(profile_forces))
             other_results["D_profile"] = -self.op_point.convert_axes(
                 *profile_force, from_axes="geometry", to_axes="wind"
@@ -1223,8 +1251,9 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         )
         if not self.include_profile_drag:  # All of the drag is induced
             results["D_profile"], results["CD_profile"] = 0 * results["D"], 0 * results["CD"]
-        results["D_induced"] = results["D"] - results["D_profile"]
-        results["CD_induced"] = results["CD"] - results["CD_profile"]
+        if winds is None:
+            results["D_induced"] = results["D"] - results["D_profile"]
+            results["CD_induced"] = results["CD"] - results["CD_profile"]
 
         ### Save things to the instance for later access
         self.force_geometry, self.force_body, self.force_wind = [
@@ -1472,6 +1501,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
         op_point = _get_single_operating_point(
             self.op_point, "The velocity field of VortexLatticeMethod"
         )
+        _run_again_if_changed(self)
         return np.concatenate(
             [
                 influence @ _as_column(self.vortex_strengths)
@@ -1574,6 +1604,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             The figure.
         """
         _get_single_operating_point(self.op_point, "VortexLatticeMethod.draw()")
+        _run_again_if_changed(self)
 
         if show_kwargs is None:
             show_kwargs = {}

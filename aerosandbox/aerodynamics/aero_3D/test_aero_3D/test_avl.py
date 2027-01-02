@@ -91,7 +91,7 @@ def test_ground_effect():
 
     free = run()
     near, far = [
-        run(ground_effect=True, ground_effect_height=height) for height in (-1, -100)
+        run(ground_effect_height=height) for height in (-1, -100)
     ]
     assert far == pytest.approx(free, rel=1e-3)
     assert near[0] > 1.1 * free[0]
@@ -621,7 +621,6 @@ def test_options_in_avl_file():
         airplane,
         op_point=None,
         xyz_ref=[1, 2, 3],
-        ground_effect=True,
         ground_effect_height=-1.5,
     ).write_avl()
     lines = [
@@ -648,13 +647,15 @@ def test_options_in_avl_file():
     assert first_wing[first_wing.index(["CONTROL"]) + 1][1:3] == ["2", "-0.15"]
     assert lines.index(["YDUPLICATE"]) > lines.index(["SURFACE"], 7)  # Only the second
 
-    # The height of the ground goes with `ground_effect=True`, as in `VortexLatticeMethod`, and only with it
+    # The height of the ground alone turns it on, as in `VortexLatticeMethod`; the deprecated `ground_effect` must agree
+    with pytest.warns(DeprecationWarning, match="leave it out"):
+        assert asb.AVL(airplane, None, [1, 2, 3], ground_effect=True, ground_effect_height=-1.5).write_avl() == text
     with pytest.raises(ValueError, match="give the z-location of the ground"):
         asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True)
-    with pytest.raises(ValueError, match="needs `ground_effect=True`"):
-        asb.AVL(airplane, asb.OperatingPoint(), ground_effect_height=-1.5)
+    with pytest.raises(ValueError, match="`ground_effect=False` and a `ground_effect_height` disagree"):
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=False, ground_effect_height=-1.5)
     with pytest.raises(ValueError, match="on or below the ground, which is at z = 0.3"):
-        asb.AVL(airplane, asb.OperatingPoint(), ground_effect=True, ground_effect_height=0.3).write_avl()
+        asb.AVL(airplane, asb.OperatingPoint(), ground_effect_height=0.3).write_avl()
 
 
 def test_fuselage_file():
