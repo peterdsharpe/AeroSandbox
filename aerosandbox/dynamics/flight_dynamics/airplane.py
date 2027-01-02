@@ -8,7 +8,7 @@ from aerosandbox.library.aerodynamics.inviscid import CL_over_Cl
 from aerosandbox.performance import OperatingPoint
 from aerosandbox.weights import MassProperties
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import _precision, hold
+from aerosandbox.numpy._dispatch import _precision, check_at_solution, hold
 from aerosandbox.numpy.typing import Vectorizable
 
 
@@ -31,6 +31,7 @@ def _linearized_dynamics(
     c = airplane.c_ref
     b = airplane.b_ref
     V = op_point.velocity
+    check_at_solution(_turns, op_point.p, op_point.q, op_point.r, V, b)
     QS = op_point.dynamic_pressure() * S
     m = mass_props.mass
 
@@ -114,7 +115,91 @@ def _linearized_dynamics(
         [0, 1, 0, 0],
     ]
 
+    # The op_point of a `Trim` knows its flight path angle: there, warn where the terms of its climb, theta_0 in stability
+    # axes (Etkin and Reid, "Dynamics of Flight", 3rd ed., 1996, eqs. 4.9,18 and 4.9,19), give the spiral or a longitudinal
+    # mode another sign
+    angle = op_point._get_flight_path_angle_deg()
+    if angle is not None:
+        cos, sin = np.cosd(angle), np.sind(angle)
+        w_dot_theta = -g * sin / (1 - Z_wdot)
+        climb_longitudinal = [
+            [X_u, X_w, X_q, -g * cos],
+            [*w_dot, w_dot_theta],
+            [*q_dot, M_wdot * w_dot_theta],
+            [0, 0, 1, 0],
+        ]
+        climb_lateral = [[*A_lateral[0][:3], g * cos], A_lateral[1], A_lateral[2], [0, 1, np.tand(angle), 0]]
+        check_at_solution(
+            _climbs,
+            angle,
+            *[_determinant(A) for A in (A_longitudinal, climb_longitudinal, A_lateral, climb_lateral)],
+        )
+
     return A_longitudinal, A_lateral
+
+
+def _turns(p, q, r, velocity, span) -> str | None:
+    """
+    The warning of the equations for straight flight where the operating point turns, faster than its rounding: where the
+    largest of the rates p, q, r, times b / (2 V), is above sqrt(eps). None if it does not.
+    """
+    values = [onp.asarray(x, float) for x in (p, q, r)]
+    rates = onp.max(onp.abs(onp.stack(onp.broadcast_arrays(*values))), axis=0)
+    with onp.errstate(divide="ignore", invalid="ignore"):
+        turns = rates * onp.asarray(span, float) / (2 * onp.asarray(velocity, float)) > _precision(p, q, r) ** 0.5
+    if not onp.any(turns):
+        return None
+    rate = float(onp.max(onp.broadcast_to(rates, onp.shape(turns))[turns]))
+    return (
+        f"The op_point turns: its rates p, q, r reach {rate:.3g} rad/s. `get_modes()`, `get_linearized_dynamics()` and "
+        "`get_characteristic_polynomials()` are for straight and level flight, so their modes are wrong here. For a "
+        "`Trim`, use `trim.linearize().modes()`, which holds in turns and climbs."
+    )
+
+
+def _determinant(A: list[list[Vectorizable]]) -> Vectorizable:
+    """
+    The determinant of a square matrix of nested lists (for a size of 4, the last coefficient a0 of its characteristic
+    polynomial), by its minors along its last row, skipping the entries that are the integer 0.
+    """
+    if len(A) == 1:
+        return A[0][0]
+    return sum(
+        (-1) ** (len(A) - 1 + j) * x * _determinant([row[:j] + row[j + 1 :] for row in A[:-1]])
+        for j, x in enumerate(A[-1])
+        if not (type(x) is int and x == 0)
+    )
+
+
+def _climbs(angle_deg, *a0) -> str | None:
+    """
+    The warning of the equations for level flight where those of the op_point's `Trim`, which climbs or descends at
+    `angle_deg`, give the last coefficient of a characteristic polynomial another sign: `a0` are those of the longitudinal
+    polynomial of level flight and of the climb, then those of the lateral one. (Below zero, an odd number of real
+    eigenvalues grow, such as the spiral's.) None where their signs are the same.
+    """
+    angle, *a0 = onp.broadcast_arrays(*[onp.asarray(x, float) for x in (angle_deg, *a0)])
+    longitudinal, lateral = (a0[0] < 0) != (a0[1] < 0), (a0[2] < 0) != (a0[3] < 0)
+    wrong = longitudinal | lateral
+    if not onp.any(wrong):
+        return None
+    i = tuple(onp.argwhere(wrong)[0])
+    if lateral[i]:
+        what = "the spiral " + (
+            "diverges, where they say that it dies out" if a0[3][i] < 0 else "dies out, where they say that it diverges"
+        )
+    elif a0[1][i] < 0:
+        what = "a longitudinal mode diverges without oscillating, where they say that none does"
+    else:
+        what = "no longitudinal mode diverges without oscillating, where they say that one does"
+    where = "" if wrong.size == 1 else f" (at {onp.sum(wrong)} of its {wrong.size} points; the first)"
+    climbs = angle[i] > 0
+    return (
+        f"The op_point is that of a `Trim`{where} that {'climbs' if climbs else 'descends'} at {abs(angle[i]):.3g}°, and "
+        "`get_modes()`, `get_linearized_dynamics()` and `get_characteristic_polynomials()` have the equations of level "
+        f"flight: with those of the {'climb' if climbs else 'descent'}, {what}. Use `trim.linearize().modes()`, which "
+        "holds in climbs and descents."
+    )
 
 
 def get_linearized_dynamics(
@@ -137,8 +222,15 @@ def get_linearized_dynamics(
     z-axis down). Thrust stays constant and passes through the center of gravity. Altitude
     (i.e., density) and heading are not states, since they hardly affect the other modes.
 
-    The mass of the air that moves with the airplane is left out. It matters only for very light
-    aircraft: AVL includes it, and gives a 14% slower roll subsidence for a glider of 0.84 kg.
+    These equations are for level flight. In a climb or a descent, they can give the wrong sign of
+    the spiral: for a light airplane that climbs at 6 degrees, a spiral that is stable where it
+    diverges. In a turn, they warn. For an airplane in trim, use `trim.linearize()`, which holds in
+    climbs, glides, and turns, and with a thrust line off the center of gravity.
+
+    The mass of the air that moves with the airplane, its added mass (`asb.added_mass()`), is left
+    out (derivatives from measurements can hold it already). It slows the roll subsidence: by 11% for a light airplane
+    of 635 kg, and nearly threefold for a glider of 67 g; and the light airplane's short period oscillates 13% more
+    slowly. `trim.linearize()` counts it.
 
     Parameters
     ----------
@@ -249,6 +341,9 @@ def get_characteristic_polynomials(
     The coefficients are sums of products of the entries of the matrices, so they are smooth (C-infinity) functions of
     the inputs everywhere, and finite. The eigenvalues are not: where two of them merge, their derivatives are
     infinite, and where the optimizer merges two eigenvalues of different modes, the modes of `get_modes()` are NaN.
+
+    Like `get_modes()`, these are for level flight, and can give the wrong sign of the spiral in a climb. For an
+    airplane in trim, use `trim.linearize().characteristic_polynomial()`, which holds in climbs and turns.
 
     Parameters
     ----------
@@ -722,7 +817,10 @@ def get_modes(
     Compute the standard rigid-body dynamic modes of an aircraft in steady, level flight.
 
     These come from the eigenvalues of the linearized equations of motion; see
-    `get_linearized_dynamics()` for the equations and their assumptions. Works with arrays of
+    `get_linearized_dynamics()` for the equations and their assumptions. In a climb or a
+    descent, they can give the wrong sign of the spiral; for an airplane in trim, use
+    `trim.linearize().modes()`, which holds in climbs and turns and counts the added mass of the
+    air. Works with arrays of
     operating points, and in an optimization, so that the modes can be constrained within an
     optimization problem.
 
@@ -848,10 +946,26 @@ def get_modes(
     A_longitudinal, A_lateral = _linearized_dynamics(
         airplane, op_point, mass_props, aero, g
     )
+    modes = _modes(
+        _characteristic_polynomial(A_longitudinal),
+        _characteristic_polynomial(A_lateral),
+        roll_damping=A_lateral[1][1],
+    )
+    modes["phugoid"]["eigenvalue_imag_approx"] = 2**0.5 * g / op_point.velocity
+    modes["phugoid"]["damping_ratio_approx"] = 2**-0.5 * aero["CD"] / aero["CL"]
 
-    def factor(A, roll_damping=None):
+    return modes
+
+
+def _modes(a_longitudinal: tuple, a_lateral: tuple, roll_damping: Vectorizable) -> dict[str, dict[str, Vectorizable]]:
+    """
+    The modes of `get_modes()`, but the approximations of the phugoid, from the coefficients (a3, a2, a1, a0) of the
+    characteristic polynomials of the longitudinal and the lateral modes, and the roll damping (the derivative of the roll
+    acceleration by the roll rate, which tells the roll subsidence where all four lateral eigenvalues are real).
+    """
+
+    def factor(a, roll_damping=None):
         """Give the factors (mode, other), and the sign of the roll subsidence in the other."""
-        a = _characteristic_polynomial(A)
         inputs = [*a] if roll_damping is None else [*a, roll_damping]
         modes = "the short period and the phugoid" if roll_damping is None else "the Dutch roll, roll subsidence and spiral"
         choice, direction, scale, roll_sign = hold(
@@ -881,12 +995,12 @@ def get_modes(
     modes = {}
 
     ##### Longitudinal modes
-    (short_period, phugoid), _, scale = factor(A_longitudinal)
+    (short_period, phugoid), _, scale = factor(a_longitudinal)
     modes["phugoid"] = pair(*phugoid, scale)
     modes["short_period"] = pair(*short_period, scale)
 
     ##### Lateral modes
-    (dutch_roll, (p, q)), sign, scale = factor(A_lateral, roll_damping=A_lateral[1][1])
+    (dutch_roll, (p, q)), sign, scale = factor(a_lateral, roll_damping=roll_damping)
     modes["dutch_roll"] = pair(*dutch_roll, scale)
 
     # The roll subsidence is -p / 2 + sign * sqrt(p^2 / 4 - q), and the spiral the other root. Each formula is the
@@ -907,8 +1021,5 @@ def get_modes(
             "eigenvalue_imag": to_float(np.multiply(eigenvalue[1], scale)),
             "damping_ratio": -eigenvalue[0] / _magnitude(eigenvalue),
         }
-
-    modes["phugoid"]["eigenvalue_imag_approx"] = 2**0.5 * g / op_point.velocity
-    modes["phugoid"]["damping_ratio_approx"] = 2**-0.5 * aero["CD"] / aero["CL"]
 
     return modes

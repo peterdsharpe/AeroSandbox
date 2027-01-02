@@ -151,6 +151,174 @@ def test_outline_with_a_gap():
         Airfoil(coordinates=coordinates[~is_missing]).to_kulfan_airfoil()
 
 
+def on_edges(outline: np.ndarray, n_points: int = 400) -> np.ndarray:
+    """The same outline, given by about `n_points` points on its straight edges."""
+    lengths = np.linalg.norm(np.diff(outline, axis=0), axis=1)
+    counts = np.maximum(n_points * lengths / np.sum(lengths), 1).astype(int)
+    edges = [a + np.arange(n)[:, None] / n * (b - a) for a, b, n in zip(outline[:-1], outline[1:], counts)]
+    return np.concatenate([*edges, outline[-1:]])
+
+
+@pytest.mark.parametrize(
+    "outline",
+    [
+        [[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]],
+        [[1, 0.025], [0, 0.025], [0, -0.025], [1, -0.025]],
+        [[1, 0.12], [0, 0.12], [0, -0.12], [1, -0.12]],
+        [[1, 0], [0.75, 0.025], [0.5, 0.05], [0.25, 0.025], [0, 0], [0.25, -0.025], [0.5, -0.05], [0.75, -0.025], [1, 0]],
+        [[1, 0.025], [0, 0], [1, -0.025]],
+        [[1, 0.01], [0.5, 0.06], [0, 0.01], [0, -0.01], [0.5, 0.04], [1, -0.01], [1, 0.01]],
+        [[1, -0.081], [0.75, 0.01], [0, 0.01], [0, -0.01], [0.75, -0.01], [1, -0.101], [1, -0.081]],
+        np.concatenate([get_NACA_coordinates("naca2412", 100)[:100], [[1, 0.0028]]]),
+    ],
+    ids=[
+        "plate 2%, closed", "plate 5%", "box 24%", "diamond", "wedge", "cambered plate", "flap of 20 degrees, closed",
+        "flat bottom",
+    ],
+)
+def test_fit_of_the_edges_between_few_points(outline):
+    """
+    The fit took the points alone, and the weights were free between them: a flat plate 2% thick, given by its corners, got
+    a thickness of 231% of its chord. It should be the fit of the same outline given by many points. A closed outline with
+    a square trailing edge, the first of these, had its trailing edge at a corner. Given by stations, as by 6 on each
+    long edge, a plate was 2 to 3 times too thick. A box 24% thick or more raised an error: its chord runs from a corner
+    of its nose, so that the other corner of its trailing edge lies behind it. (Of a diamond by 3 points a side, the fit
+    of these is as likely.)
+    """
+    outline = np.array(outline, dtype=float)
+    x = np.linspace(0, 1, 101)
+    lengths = np.linalg.norm(np.diff(outline, axis=0), axis=1)
+    stations = on_edges(outline, n_points=int(6 * np.sum(lengths) / np.min(lengths[lengths > 0.1])))
+    reference = Airfoil(coordinates=on_edges(outline)).to_kulfan_airfoil()
+    for coordinates in (outline, stations):
+        fit = Airfoil(coordinates=coordinates).to_kulfan_airfoil()
+        for side in ("upper_coordinates", "lower_coordinates"):
+            assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005)
+
+
+def test_fit_of_few_points_of_a_curve():
+    """
+    The fit follows straight edges only where the points say that the shape is drawn as a polygon. A smooth airfoil
+    given by a few points of its curve keeps the fit of its points, at any spacing, also with flat or straight parts
+    drawn by a few points on one line, which would outweigh the few points of its nose: these are from 4 to 16 points a
+    side of airfoils whose fits were worse by more than 0.05 in the lift coefficient where the fit took all edges of a
+    side with a long edge, or all edges of points on one line.
+    """
+    from aerosandbox.geometry.airfoil.airfoil_families import _with_points_on_straight_edges
+
+    for name in ("naca2412", "naca0021", "mi-strut1", "s1046", "goe508", "goe692", "sc20010", "rhodesg34", "clarky"):
+        coordinates = Airfoil(name).coordinates
+        nose = np.argmin(coordinates[:, 0])
+        for k in (4, 5, 6, 8, 11, 16):
+            at = np.concatenate([np.linspace(0, nose, k), np.linspace(nose, len(coordinates) - 1, k)])
+            points = coordinates[np.unique(np.round(at).astype(int))]
+            assert len(_with_points_on_straight_edges(points)) == len(points), (name, k)
+    e423 = Airfoil("e423").to_kulfan_airfoil()
+    for x in (np.cosspace(0, 1, 7), np.linspace(0, 1, 7), np.array([0, 0.025, 0.1, 0.3, 0.6, 0.9, 1])):
+        points = np.concatenate([e423.upper_coordinates(x[::-1]), e423.lower_coordinates(x[1:])])
+        assert len(_with_points_on_straight_edges(points)) == len(points)
+
+
+def test_fit_of_a_plate_at_any_spacing():
+    """
+    A plate 5% thick given by 9 stations a side, at x = x_cos ** p, has one fit for every spacing, that of the plate. A
+    first look for long edges passed one side and not the other from p = 0.78 to 0.84: one side was fitted as a polygon
+    and the other one not, with a lift coefficient of +0.09 at 0 degrees; and from 0.85 on neither.
+    """
+    x_cos, x = (1 - np.cos(np.linspace(0, np.pi, 9))) / 2, np.linspace(0, 1, 101)
+    corners = np.array([[1, 0.025], [0, 0.025], [0, -0.025], [1, -0.025]])
+    reference = Airfoil(coordinates=on_edges(corners)).to_kulfan_airfoil()
+    for p in (0.5, 0.77, 0.8, 0.85, 1.0, 2.0):
+        stations = x_cos**p
+        sides = [np.stack([stations[::-1], np.full(9, 0.025)], 1), np.stack([stations, np.full(9, -0.025)], 1)]
+        plate = np.concatenate(sides)
+        fit = Airfoil(coordinates=plate).to_kulfan_airfoil()
+        for side in ("upper_coordinates", "lower_coordinates"):
+            assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005), p
+
+
+def test_fit_of_a_flap_given_by_stations_off_their_lines():
+    """
+    A plate 2% thick with a flap of 20 degrees, given by 10 stations a side that are 3e-4 off its lines, so that they
+    don't lie on them to their 4 decimals: their fit leaves the outline by more than its thickness, so it follows the
+    straight edges, as for fewer points. Only up to 18 points were looked at so: it was 3.4% thick, with a lift
+    coefficient of 1.08 at 0 degrees, against 1.22.
+    """
+    import math
+
+    d = 0.25 * math.tan(math.radians(20))
+    corners = np.array([[1, 0.01 - d], [0.75, 0.01], [0, 0.01], [0, -0.01], [0.75, -0.01], [1, -0.01 - d]])
+    stations = np.union1d(np.round((1 - np.cos(np.linspace(0, np.pi, 8))) / 2, 4), [0.5, 0.75])
+    jitter = 3e-4 * (-1.0) ** np.arange(len(stations))
+    sides = [
+        np.stack([stations, np.round(np.interp(stations, [0, 0.75, 1], corners[[2, 1, 0], 1]) + jitter, 4)], 1)[::-1],
+        np.stack([stations, np.round(np.interp(stations, [0, 0.75, 1], corners[3:, 1]) - jitter, 4)], 1),
+    ]
+    fit = Airfoil(coordinates=np.concatenate(sides)).to_kulfan_airfoil()
+    reference = Airfoil(coordinates=on_edges(corners)).to_kulfan_airfoil()
+    x = np.linspace(0, 1, 101)
+    for side in ("upper_coordinates", "lower_coordinates"):
+        assert getattr(fit, side)(x) == pytest.approx(getattr(reference, side)(x), abs=0.005)
+
+
+@pytest.mark.parametrize("n_points", [0, 400])
+def test_closed_trailing_edge(n_points):
+    """
+    A closed outline that ends on a straight face between two corners has that face as its trailing edge, as an open one
+    has, also where the face is given by many points, slanted by 40 degrees, or at the end of a flap. It was measured
+    from the last edge only and within 6 degrees: a closed box of 12% given by 400 points had its chord to the far corner
+    of its nose, and a lift coefficient of -0.64 at 0 degrees. Then, within 12 degrees, a face slanted by 11.5 degrees
+    was not one, with a lift coefficient of -0.45 at 0 degrees, and boxes of 24% or more raised an error.
+    """
+    import math
+
+    def outline(t: float, slant: float = 0.0, flap: float = 0.0) -> np.ndarray:
+        d = 0.25 * math.tan(math.radians(flap))
+        return np.array([
+            [1, t / 2 - d], *([[0.75, t / 2]] if flap else []), [0, t / 2], [0, -t / 2],
+            *([[0.75, -t / 2]] if flap else []), [1 + t * math.tan(math.radians(slant)), -t / 2 - d], [1, t / 2 - d],
+        ])
+
+    x = np.linspace(0, 1, 101)
+    boxes, slanted = [outline(t) for t in (0.12, 0.24)], [outline(0.02, slant) for slant in (-20, 12, 40)]
+    for closed in (*boxes, *slanted, outline(0.02, flap=20)):
+        opened = closed[:-1]
+        if n_points:
+            closed, opened = on_edges(closed, n_points), on_edges(opened, n_points)
+        fits = [Airfoil(coordinates=c).to_kulfan_airfoil() for c in (closed, opened)]
+        for side in ("upper_coordinates", "lower_coordinates"):
+            assert getattr(fits[0], side)(x) == pytest.approx(getattr(fits[1], side)(x), abs=0.002)
+    # Slanted by 45 degrees or more, the face's upper corner turns by no more than 45 degrees, so the face is no trailing
+    # edge, and its lower corner lies behind the one that the outline ends at. It gave a lift coefficient of -0.48 at 0
+    # degrees without a word.
+    for slant in (45, 60):
+        closed = outline(0.02, slant)
+        with pytest.raises(ValueError, match="Start its outline at its trailing edge"):
+            Airfoil(coordinates=on_edges(closed, n_points) if n_points else closed).to_kulfan_airfoil()
+
+
+def test_polar_of_a_flat_plate():
+    """
+    A flat plate 2% thick, given by its corners, had a lift coefficient of 3.88 at 4 degrees, not near 2 pi alpha. It is
+    symmetric: at 0 degrees, its lift coefficient is near 0, as of the same outline given by 400 points (-0.007). (Its
+    chord runs from a corner of its nose, the point farthest from the trailing edge, 0.5 degrees off its axis.)
+    """
+    plate = Airfoil(coordinates=[[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]])
+    CL = plate.get_aero_from_neuralfoil(alpha_deg=np.array([0.0, 4.0]), Re=5e5)["CL"]
+    assert CL[0] == pytest.approx(0, abs=0.02)
+    assert CL[1] == pytest.approx(2 * np.pi * np.radians(4), rel=0.2)
+
+
+def test_fit_of_traced_coordinates_raises():
+    """
+    Where JAX traces the coordinates, without `np.hold_at()`, their values can't tell which edges are straight, and a
+    fit without them would be wrong for a plate (231% thick): it raises an error that names `hold_at()`.
+    """
+    jax = pytest.importorskip("jax")
+    plate = np.array([[1, 0.01], [0, 0.01], [0, -0.01], [1, -0.01], [1, 0.01]])
+    with pytest.raises(ValueError, match="hold_at"):
+        jax.jit(lambda c: Airfoil(coordinates=c).to_kulfan_airfoil().upper_weights)(plate)
+
 def test_get_kulfan_parameters_without_normalization():
     """
     The spline of `repanel()` can move the leading edge to an x of about -1e-5, whose square root is NaN. This gave the

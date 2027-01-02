@@ -1128,3 +1128,69 @@ def test_modes_without_inertia_raise_an_error():
     for function in (asb.get_modes, asb.get_linearized_dynamics):
         with pytest.raises(ValueError, match="`Iyy` of the `mass_props` is zero"):
             function(**inputs)
+
+
+def test_equations_of_straight_flight_warn_in_a_turn():
+    """`get_modes()` warns where the op_point turns, as `trim.op_point` of a turn does, and only there."""
+    inputs = make_random_airplanes(3)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        asb.get_modes(**inputs)
+    inputs["op_point"] = inputs["op_point"].copy()
+    inputs["op_point"].r = onp.array([0.0, 0.14, 0.0])
+    with pytest.warns(UserWarning, match=r"The op_point turns: its rates p, q, r reach 0.14 rad/s.*trim.linearize"):
+        asb.get_modes(**inputs)
+
+
+def test_added_mass_of_elliptic_and_rectangular_wings_and_of_spheroids():
+    """
+    An elliptic wing has Lamb's added masses in heave, roll and pitch; a rectangular one, in heave, those of DNV-RP-C205
+    to 4%; a prolate spheroid, Lamb's, from a sphere to a fineness ratio of 10.
+    """
+    from scipy.special import elliprd
+
+    density, a, b = 1.1, 1.5, 0.25  # Semi-span and semi-chord of the root: an aspect ratio of 7.6
+    angles = onp.linspace(0, onp.pi / 2, 91)
+    wing = asb.Wing(symmetric=True, xsecs=[
+        asb.WingXSec(xyz_le=[-b * onp.cos(t), a * onp.sin(t), 0], chord=2 * b * onp.cos(t)) for t in angles
+    ])  # fmt: skip
+    added = asb.added_mass(asb.Airplane(wings=[wing]), density=density, xyz_ref=[0, 0, 0])
+    along_chord, along_span = elliprd(a**2, 0, b**2), elliprd(b**2, 0, a**2)
+    assert added[2, 2] == pytest.approx(4 * onp.pi * density / (along_chord + along_span), rel=1e-3)
+    assert added[3, 3] == pytest.approx(0.8 * onp.pi * density * a**2 / (along_chord + 2 * along_span), rel=1e-3)
+    assert added[4, 4] == pytest.approx(0.8 * onp.pi * density * b**2 / (2 * along_chord + along_span), rel=1e-3)
+    assert added == pytest.approx(added.T, abs=1e-15)
+    others = onp.ones((6, 6), dtype=bool)
+    others[[2, 3, 4], [2, 3, 4]] = False
+    assert onp.abs(added[others]).max() < 1e-9 * added[2, 2]
+
+    for aspect_ratio, exact in [(1, 0.579), (2, 0.757), (4, 0.872), (8, 0.934)]:  # DNV-RP-C205, Table A-2
+        chord = 2 / aspect_ratio
+        wing = asb.Wing(symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, y, 0], chord=chord) for y in (0, 1)])
+        heave = asb.added_mass(asb.Airplane(wings=[wing]), density=density)[2, 2]
+        assert heave / (exact * density * onp.pi * chord**2 / 4 * 2) == pytest.approx(1, abs=0.04)
+
+    for fineness in (1.0, 4.0, 6.0, 10.0):  # Prolate spheroids: Lamb's added masses, across, along, and in pitch
+        a, b = 1.0, 1.0 / fineness  # Semi-axes
+        stations = -a * onp.cos(onp.linspace(0, onp.pi, 301))
+        body = asb.Fuselage(xsecs=[
+            asb.FuselageXSec(xyz_c=[x, 0, 0.3], radius=b * onp.sqrt(max(1 - (x / a) ** 2, 0))) for x in stations
+        ])  # fmt: skip
+        xyz_ref = onp.array([[0.0, 0, 0.3], [-1.0, 0, 0.3]])  # At the center, and 1 m ahead of it
+        added = asb.added_mass(asb.Airplane(fuselages=[body]), density=density, xyz_ref=xyz_ref)
+        assert added.shape == (2, 6, 6)
+        displaced = density * 4 / 3 * onp.pi * a * b**2
+        if fineness == 1.0:  # A sphere
+            k1, k2, k_rotation = 0.5, 0.5, 0.0
+        else:
+            e = onp.sqrt(1 - (b / a) ** 2)
+            log = onp.log((1 + e) / (1 - e))
+            alpha_0, beta_0 = 2 * (1 - e**2) / e**3 * (log / 2 - e), 1 / e**2 - (1 - e**2) / (2 * e**3) * log
+            k1, k2 = alpha_0 / (2 - alpha_0), beta_0 / (2 - beta_0)
+            k_rotation = e**4 * (beta_0 - alpha_0) / ((2 - e**2) * (2 * e**2 - (2 - e**2) * (beta_0 - alpha_0)))
+        pitch = k_rotation * displaced * (a**2 + b**2) / 5
+        tolerance = 1e-3
+        assert onp.diag(added[0]) == pytest.approx(
+            [k1 * displaced, k2 * displaced, k2 * displaced, 0, pitch, pitch], rel=tolerance, abs=1e-4 * displaced * a**2
+        )
+        assert added[1, 4, 4] == pytest.approx(pitch + k2 * displaced * 1.0**2, rel=tolerance)  # About a point 1 m ahead
