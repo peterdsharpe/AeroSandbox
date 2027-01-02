@@ -40,6 +40,16 @@ Also, for at least one version before a breaking change, AeroSandbox development
 
 # Released versions
 
+## 4.6.3
+
+This version corrects the analysis of airfoils that are drawn by a few points joined by straight edges, such as flat plates, boxes, diamonds and plates with a flap. NeuralFoil analyzes a fit of the points, and the fit took the points alone, free between them: a flat plate 2% thick, given by its corners, was fitted 231% thick. Smooth airfoils give the same results as with 4.6.2, bit for bit: all 2,174 airfoils of the database, and 4,200 smooth airfoils given by 7 to 31 points. Our tutorials, documentation pages and examples, and our optimizations of a transport aircraft, a solar seaplane and a glider, give the same results as with 4.6.2: none of them draws an airfoil by a few corners.
+
+- **A flat plate 2% thick, given by its corners, had a lift coefficient of 4.06 at 4 degrees; now 0.50.** The fit now follows the straight edges between the corners, as if many points were given on them. The fit has been wrong since `get_aero_from_neuralfoil()` came in, in 4.1.1 (2023), with a lift coefficient that changed with the version of NeuralFoil: 0.98 in 4.1.1, −0.91 in 4.2.9, and 4.06 since 4.3.3.
+- **Who is affected:** airfoils given by a few points with straight edges between them, such as plates, boxes, wedges, diamonds, flat bottoms and plates with a flap, also when they are given by a few stations on each edge (a plate 5% thick, given by 6 stations on each long edge, was fitted 13% thick). This changes everything that uses the fit: `get_aero_from_neuralfoil()`, `to_kulfan_airfoil()`, and the analyses of wings with such airfoils, such as `AeroBuildup` and the lifting lines. A plate 2% thick with a flap of 20 degrees, given by its corners, had a lift coefficient of 0.34 at 0 degrees; now 1.22, as when it is given by 400 points.
+- **An outline that ends where it starts, with a blunt trailing edge,** such as a box drawn as a closed loop, now has the flat face as its trailing edge, as when the last point is left out. Before, the chord went to one corner, also when the outline was given by many points: a closed plate 2% thick, given by 400 points, had a lift coefficient of −0.45 at 0 degrees; now −0.01.
+- **Errors:** boxes 24% thick or more, given by many points, and closed plates whose trailing-edge face slants back by 40 degrees no longer raise an error. A closed outline whose trailing-edge face slants by 45 degrees or more still raises one, and the message now says what to do: start the outline at its trailing edge, its point farthest back. (Before, it said to use `normalize_coordinates=True`, which was already on.)
+- In an `Opti`, airfoils whose coordinates are variables keep the fit of 4.6.2.
+
 ## 4.6.2
 
 This version corrects `AeroBuildup`, `LiftingLine` and `NonlinearLiftingLine` in rotating flight: in turns, loops and rolls, and in the derivatives by the roll, pitch and yaw rates. Results without rates are bit for bit those of 4.6.1, also in optimizations. Our optimizations of a transport aircraft, a solar seaplane and a glider, which fly straight, end at the same points as with 4.6.1. It also repairs fresh installs of `aerosandbox[full]`, which NumPy 2.6 broke.
