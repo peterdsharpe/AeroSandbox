@@ -405,7 +405,7 @@ class _StabilityDerivatives:
     def _get_derivatives(
         self, coefficients: list[str], radians: dict, tensor
     ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-        """`_run_with_derivatives()` for inputs of a library, such as `tensor`: from one run of `run()`, as it traces it."""
+        """`_run_with_derivatives()` for inputs of a library, such as `tensor`: by forward mode through `run()`."""
         from aerosandbox.numpy._dispatch import convert_like, jacobian_of
 
         def get_coefficients(changes):

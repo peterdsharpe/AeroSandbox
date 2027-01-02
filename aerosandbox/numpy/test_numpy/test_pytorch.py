@@ -1401,5 +1401,27 @@ def test_second_derivatives_through_a_solver(i):
     assert second.item() == pytest.approx(difference, rel=1e-4)
 
 
+@pytest.mark.parametrize("analysis, runs", [(asb.LiftingLine, 2), (asb.NonlinearLiftingLine, 5)])
+def test_stability_derivatives_take_few_runs(analysis, runs, monkeypatch):
+    """
+    With tensors and their gradient, LiftingLine gets all five stability derivatives from one run on a batch of points,
+    and its results from one more. NonlinearLiftingLine runs once for each, and its residual, which runs again for the
+    derivatives of derivatives, is that of the vortex strengths alone, without the mesh and its influences (they took 5
+    and 15 runs of those).
+    """
+    original, found = analysis._compute_lifting_line_influences, []
+
+    def counted(self, **kwargs):
+        influences = original(self, **kwargs)
+        found.append(np.library_of(influences) == "torch")
+        return influences
+
+    monkeypatch.setattr(analysis, "_compute_lifting_line_influences", counted)
+    function, x0 = CASES[f"{analysis.__name__}, stability derivatives"]
+    x = torch.tensor(x0, dtype=torch.float64, requires_grad=True)
+    torch.autograd.grad(torch.stack([torch.sum(a) for a in function(list(x))]).sum(), x)
+    assert sum(found) == runs
+
+
 if __name__ == "__main__":
     pytest.main([__file__])
