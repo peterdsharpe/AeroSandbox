@@ -358,7 +358,7 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
             + "\n)"
         )
 
-    @_runs_on_batches()
+    @_runs_on_batches(one_at_a_time=lambda self: self.align_trailing_vortices_with_wind)  # Its wake follows each point
     @_prepares_airplane
     def run(self) -> dict[str, Any]:
         """
@@ -396,7 +396,8 @@ class VortexLatticeMethod(_SpanwiseLoads, _StabilityDerivatives, _Streamlines, E
 
             If the operating point is vectorized (e.g., `alpha_deg=np.linspace(-5, 10, 50)`), each
             quantity is an array, with one value for each operating point. This is much faster than a
-            loop, since operating points with the same Mach number share one influence matrix.
+            loop, since operating points with the same Mach number share one influence matrix. With
+            `align_trailing_vortices_with_wind=True`, whose wake follows each point, it runs once for each point.
         """
         _check_sections(self.airplane.wings, self.op_point)
         self._make_lattice()

@@ -1038,6 +1038,26 @@ def test_bad_input_raises_an_error():
         )
 
 
+def test_a_sideslip_or_rates_that_the_trim_would_replace_raise_an_error():
+    """
+    A sideslip angle that the trim finds itself (two or three controls, a bank angle given), or angular rates, given and
+    not 0, raise an error that names the cure; with it, the trim flies at that sideslip angle. A trim's own operating
+    point, which has its solved sideslip and turn rates, goes into another trim without an error, also at a new speed.
+    """
+    kwargs = dict(airplane=make_airplane(), mass_props=mass_props, analysis=SimpleAero)
+    three = ["Elevator", "Aileron", "Rudder"]
+    with pytest.raises(ValueError, match=r"`beta_deg` = 5 deg(?s:.*)`bank_angle_deg=None, turning=False`"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=5), controls=three, **kwargs)
+    slip = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, beta_deg=5), controls=three, bank_angle_deg=None,
+                    turning=False, **kwargs)  # fmt: skip
+    assert slip.op_point.beta_deg == 5 and abs(slip.bank_angle_deg) > 0.1
+    with pytest.raises(ValueError, match=r"`q` = 0.1 rad/s(?s:.*)give `bank_angle_deg`"):
+        asb.Trim(op_point=asb.OperatingPoint(velocity=20.0, q=0.1), controls=["Elevator"], **kwargs)
+    turn = asb.Trim(op_point=asb.OperatingPoint(velocity=20.0), controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs)
+    again = turn.op_point.get_new_instance_with_state({"velocity": 21.0})
+    assert asb.Trim(op_point=again, controls=["Elevator", "Aileron"], bank_angle_deg=30, **kwargs).op_point.r != 0
+
+
 @pytest.mark.parametrize(
     "controls, bank_angle", [(["Elevator"], 0), (["Elevator", "Aileron"], 30)]
 )

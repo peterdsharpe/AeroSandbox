@@ -173,6 +173,8 @@ class OperatingPoint(AeroSandboxObject):
 
         ### Overwrite the state variables in the new instance with those from the input
         new_op_point._set_state(new_state=new_state)
+        if getattr(self, "_flight_path", None) is not None:  # That it is a `Trim`'s (see `_get_flight_path_angle_deg()`)
+            new_op_point._flight_path = self._flight_path
 
         ### Return the new instance
         return new_op_point

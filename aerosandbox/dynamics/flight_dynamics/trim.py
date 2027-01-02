@@ -188,8 +188,10 @@ class Trim(ImplicitAnalysis):
             The airplane to trim.
         op_point : OperatingPoint
             Gives the velocity and the atmosphere. Can contain arrays, to trim at many speeds or
-            altitudes at once. Its sideslip angle is used if there are fewer than two controls.
-            Its angle of attack and angular rates are not used, since they follow from the trim.
+            altitudes at once. Its sideslip angle is used if there are fewer than two controls, or with
+            `bank_angle_deg=None`; else the trim finds it. Its angle of attack is not used, and its angular rates are
+            set by the trim (those of a turn), since they follow from it. A sideslip angle or rates that the trim would
+            so replace, given and not 0, raise an error, except for the operating point of a trim (`trim.op_point`).
 
             The batch can have any shape, such as (N, M) for a grid of speeds and altitudes: the
             arrays of `op_point`, of `mass_props`, of `bank_angle_deg`, `flight_path_angle_deg` and `thrust`, and the
@@ -327,6 +329,16 @@ class Trim(ImplicitAnalysis):
         if any(hasattr(v, "to_numpy") for v in vars(mass_props).values()):
             mass_props = mass_props.copy()
             mass_props.__dict__.update({k: _without_pandas(v) for k, v in vars(mass_props).items()})
+
+        # What the trim finds of the operating point replaces what it gives: a sideslip angle or angular rates that are
+        # known not to be 0 would be lost without a word. Not of a trim's own operating point (`_flight_path`), which
+        # has them from that trim, also as copies, at another speed, saved or from `sol()`.
+        if getattr(op_point, "_flight_path", None) is None:
+            replaced = ["p", "q", "r"] + (["beta_deg"] if len(controls) >= 2 and given_bank_deg is not None else [])
+            for name in replaced:
+                value = getattr(op_point, name)
+                if not np.is_symbolic(value) and _onp.any(_onp.asarray(np.get_value(value)) != 0):
+                    raise ValueError(_replaced_input(name, value, list(controls)))
 
         ##### Initialize
         self.mass_props = mass_props
@@ -1406,4 +1418,28 @@ def _what_is_left_over(names: list[str], *values) -> str | None:
         f"The trim leaves {' and '.join(found)} unbalanced: no equation holds it, since `controls` names too few "
         "controls, so this is no steady flight in that direction. (`trim.aero` holds the loads of the air alone.) "
         "Name more controls, such as an aileron and a rudder: three balance the side force, too."
+    )
+
+
+def _replaced_input(name: str, value: Any, controls: list[str]) -> str:
+    """The error for an input of the operating point that a `Trim` finds itself, and that is given and not 0."""
+    values = _onp.asarray(np.get_value(value), dtype=float)
+    shown = f"{values.item():.4g}" if values.size == 1 else _onp.array2string(values, precision=4, threshold=6)
+    if name == "beta_deg":
+        cure = (
+            "To trim at this sideslip angle, as in a slip to land in a crosswind, give three `controls` (an elevator, "
+            "an aileron and a rudder) with `bank_angle_deg=None, turning=False`: then the bank angle is found instead."
+            if len(controls) == 3
+            else "To trim at this sideslip angle, give one control, and the side force is left over; or three (an "
+            "elevator, an aileron and a rudder) with `bank_angle_deg=None, turning=False`, and the bank angle is found."
+        )
+        return (
+            f"The operating point has `beta_deg` = {shown} deg, but with {len(controls)} `controls` {controls} and a "
+            f"bank angle given, the trim finds the sideslip angle itself, so this one would be lost. {cure} Else give "
+            "`beta_deg=0`."
+        )
+    return (
+        f"The operating point has `{name}` = {shown} rad/s, but a trim sets the angular rates itself: those of a steady "
+        "turn at its `bank_angle_deg`, or none in straight flight, so this one would be lost. For a turn, give "
+        f"`bank_angle_deg`; else give `{name}=0`."
     )
