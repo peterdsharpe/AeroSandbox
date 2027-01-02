@@ -1564,7 +1564,8 @@ def test_structure_walls_of_feather():
     Feather's half wing at 1 g (Schrenk, at the quarter chord), its carbon trailing-edge strip on the open film: it twists
     nose up, between Feather's own wall code (fe.py, 1.00 deg) and a shell model with real ribs (1.03 to 1.19), about a
     line from 0.28 c near the root to 0.38 c at the tip (the sections' shear center: 0.38 to 0.44 c); its strip carries
-    2.1 N at the root. Cut at the root, the strip carries nothing there and the wing twists nose down.
+    2.1 N at the root. Cut at the root, the strip carries nothing there, the wing twists nose down, and its divergence
+    margin at 60 m/s is on the safe side, where a pair of complex eigenvalues leads. Loads of another wing raise.
     """
     import warnings
 
@@ -1588,6 +1589,16 @@ def test_structure_walls_of_feather():
     assert float(d_cut.twist[-1]) < 0 and abs(float(d_cut.forces["trailing edge"][0])) < 0.05
     with pytest.raises(ValueError, match="no member 'strip' to cut at the root"):
         mfg.WingStructure(items=_feather_items(None), cut_at_root=("strip",)).sections(wing).deflections(loads)
+    # Loads of another wing raise; those of this one bent, or at another line along the chord, are taken
+    with pytest.raises(ValueError, match=r"lie off its wing 'Wing': .* aft of its trailing edge .* of another wing"):
+        joined.deflections({**loads, "x": loads["x"] + 0.8})
+    with pytest.raises(ValueError, match="beyond its tip"):
+        joined.deflections({**loads, "y": 1.5 * loads["y"], "z": 1.5 * loads["z"]})
+    joined.deflections({**loads, "x": loads["x"] + loads["chord"] / 2, "z": loads["z"] + 0.1 * loads["y"] ** 2})
+    # Cut, a pair of complex eigenvalues leads the feedback, of which the wing does not diverge: the margin, on the safe
+    # side, says so (the power steps of lane "walls" read 20.6, led by a negative eigenvalue 11 times larger)
+    with pytest.warns(UserWarning, match=r"reads -0\.79, on the safe side: a pair of complex eigenvalues .* alone, it is 0\.21\."):
+        assert float(cut.divergence_margin(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=60.0))) == pytest.approx(-0.787, abs=2e-3)
 
 
 def _tip_load(secs, force=(0.0, 0.0, 1.0), torque=0.0, aft=0.0):
@@ -1667,10 +1678,14 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
     """
     A straight wing of a closed balsa box, 8 chords long: the speed at which `divergence_margin()` is 0 is that of
     `AeroelasticAnalysis` (the same vortex lattice; a beam of the sections' EI and GJ about the axis that the walls twist
-    about), 2.8% above it, where the root holds the walls' warping (the beam has none); near that speed, the margin is
-    1 - q lambda of the largest eigenvalue of the feedback.
+    about), 2.8% above it, where the root holds the walls' warping (the beam has none); the margin is 1 - q times the
+    largest real part of the feedback's eigenvalues, also of a batch, and in single precision (the walls solve in double
+    precision: PyTorch's float32 read 0.14 for 0.42; JAX needs it enabled). Where two eigenvalues meet, the leading one stays a number, with
+    numbers, PyTorch and in an `Opti` that starts there.
     """
+    import aerosandbox.numpy as np
     from aerosandbox.structures import Material
+    from aerosandbox.structures._walls import _feedback, _leading
 
     balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
     carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
@@ -1678,28 +1693,46 @@ def test_structure_walls_diverge_as_the_aeroelastic_analysis():
     wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[0, 0, 0], chord=0.2, airfoil=foil),
                                                         asb.WingXSec(xyz_le=[0, 1.6, 0], chord=0.2, airfoil=foil)])  # fmt: skip
     airplane = asb.Airplane(wings=[wing])
-    secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(wing)
-    axis = float(onp.mean(secs.deflections(_schrenk_loads(wing))._axis[-3:]))
-    from aerosandbox.structures._walls import _feedback
 
-    at = asb.OperatingPoint(velocity=25.0)  # Near the speed: there the steps give the leading eigenvalue
+    def box(t=None):
+        return mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa, thickness=t)]).sections(wing)
+
+    secs = box()
+    axis = float(onp.mean(secs.deflections(_schrenk_loads(wing))._axis[-3:]))
+    at = asb.OperatingPoint(velocity=25.0)
     margin = float(secs.divergence_margin(airplane, at))
     lam = onp.linalg.eigvals(_feedback(secs, airplane, at)[0])
-    assert 1 - margin == pytest.approx(float(at.dynamic_pressure()) * float(onp.max(lam.real)), rel=1e-5)
+    assert 1 - margin == pytest.approx(float(at.dynamic_pressure()) * float(onp.max(lam.real)), rel=1e-12)
     speed = 25 / onp.sqrt(1 - margin)
     analysis = asb.AeroelasticAnalysis(airplane=airplane, op_point=at, EI=float(onp.mean(secs.EI)), GJ=float(onp.mean(secs.GJ)), axis_x_over_c=axis)
     assert speed / analysis.get_divergence_speed() == pytest.approx(1.028, abs=0.01)
-    # A batch of speeds: each case's margin; where a pair of complex eigenvalues leads, a warning gives the wing's own margin
     batch = secs.divergence_margin(airplane, asb.OperatingPoint(velocity=onp.array([20.0, 25.0])))
     assert onp.asarray(batch)[1] == pytest.approx(margin, rel=1e-9)
-    from aerosandbox.structures._walls import _divergence_check
+    if importlib.util.find_spec("torch") is not None:
+        import torch
 
-    check = _divergence_check("structure")
-    M = onp.array([[1.0, -2.0, 0], [2.0, 1.0, 0], [0, 0, 0.1]])  # Complex 1 +- 2i leads; the real 0.1 diverges at q = 10
-    assert check(M, 5.0, 0.5, 1.225) is None  # The wing's: 1 - 5 * 0.1
-    assert "here too high" in check(M, 9.0, 0.5, 1.225)  # The wing's margin is 0.1
-    assert "on the safe side" in check(M, 5.0, -0.2, 1.225)
-    assert check(onp.diag([0.1, 0.02]), 9.0, 0.1, 1.225) is None
+        single = box(torch.tensor(0.8e-3, dtype=torch.float32)).divergence_margin(airplane, at)
+        assert single.dtype == torch.float32 and float(single) == pytest.approx(margin, abs=1e-6)
+    if importlib.util.find_spec("jax") is not None:
+        import jax
+
+        if not jax.config.jax_enable_x64:  # (Loads of JAX: a structure of JAX takes seconds to build)
+            with pytest.raises(ValueError, match=r"jax\.config\.update\(\"jax_enable_x64\", True\)"):
+                secs.deflections({k: jax.numpy.asarray(v) for k, v in _schrenk_loads(wing).items()})
+    # Two eigenvalues 1 +- sqrt(p), which meet at p = 0
+    meeting = lambda p: np.stack([np.stack([1 + 0 * p, 1 + 0 * p]), np.stack([p, 1 + 0 * p])])  # noqa: E731
+    assert [float(v) for v in _leading(meeting(0.0))] == [1.0, 0.0]
+    assert [float(v) for v in _leading(meeting(-0.25))] == pytest.approx([1.0, 0.5])
+    opti = asb.Opti()
+    p = opti.variable(init_guess=0.0)
+    lead = _leading(meeting(p))[0]
+    opti.subject_to(lead <= 1.5)
+    opti.minimize((p - 1) ** 2)
+    sol = opti.solve(verbose=False)
+    assert sol(p) == pytest.approx(0.25, abs=1e-6) and sol(lead) == pytest.approx(float(_leading(meeting(sol(p)))[0]), rel=1e-12)
+    if importlib.util.find_spec("torch") is not None:
+        p = torch.tensor(0.0, dtype=torch.float64, requires_grad=True)
+        assert onp.isfinite(float(torch.autograd.grad(_leading(meeting(p))[0], p)[0]))
 
 
 def _feather_planform() -> asb.Wing:

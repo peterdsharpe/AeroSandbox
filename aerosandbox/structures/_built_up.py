@@ -2097,7 +2097,8 @@ class _Sections:
             What `get_spanwise_loads()` of an analysis gives for this wing (of `VortexLatticeMethod`, `LiftingLine`,
             `NonlinearLiftingLine`), as it comes, for one half of a symmetric wing (either): each strip's force
             'F_g_per_span' (..., N, 3) at its point 'x', 'y', 'z', over its 'width', and its 'torque_per_span' (..., N)
-            about it. Several load cases lead, as in the analysis. The force along the line is left out.
+            about it. Several load cases lead, as in the analysis. The force along the line is left out. A point more
+            than a chord off the wing (ahead, aft, beyond the tip) raises an error: those are loads of another wing.
         load_factor : float | array | None
             With a number n, the wing's structure weighs n times its weight too: n g times `mass_per_length`, down, at the
             sections' centers of gravity (without the ribs). None (the default): the loads alone, which are the air's.
@@ -2119,19 +2120,25 @@ class _Sections:
         """
         How far the wing is from diverging at `op_point`: 1 - q / q_divergence, its dynamic pressure over the one at
         which the air loads that a twist makes outgrow the structure's stiffness against it. Hold it at least 0 with
-        `opti.subject_to()`; it is smooth, one row, and 1 where nothing twists.
+        `opti.subject_to()`: one row. Above 1 where the air loads of a twist turn the wing back (its axis ahead of them).
 
         Experimental: its names, arguments and results may change in any 5.x release.
 
         The air loads are the vortex lattice's (`VortexLatticeMethod` of `airplane`, at the Mach number of `op_point`),
         linear in each strip's angle, as `AeroelasticAnalysis` takes them; inviscid, so on the safe side of airfoils at
         low Reynolds numbers, whose lift slope is smaller. The wing's stiffness is that of `deflections()`: the twist of its
-        streamwise sections, to which a swept wing's bending adds. The speed comes from 20 steps of a shifted power
-        iteration, m <- m + q M m from the wing's first bending shape, with exact derivatives: exact where a real
-        eigenvalue leads. Where a pair of complex eigenvalues leads (as with stiff members cut at the root, or a spar far
-        forward), the margin may be another number: of numbers, and at a solution, a warning then gives the exact one,
-        where the two differ by more than 0.02 and the margin binds or is too high. Only symmetric deflections: not
-        roll or ailerons.
+        streamwise sections, to which a swept wing's bending adds. 1 / q_divergence is the largest real part of the
+        eigenvalues of the feedback (the twist along the span per unit dynamic pressure that a twist makes), found from all of
+        them by numbers wherever the margin is evaluated (at each iterate of an `Opti`), with exact derivatives by the
+        implicit function theorem; so an eigenvalue larger in size, negative or complex, does not mislead it. It is as
+        continuous as the eigenvalues: smooth, but where two of them trade the lead, and where two real ones meet, its
+        derivative has no bound (there, the divergence speed of the wing itself jumps).
+
+        Where a pair of complex eigenvalues leads, the wing does not diverge by them, and the margin, 1 - q times their
+        real part, is on the safe side of the wing's own, that of its real eigenvalues alone: Feather's wing with its
+        trailing-edge strip cut at the root reads -0.79 at 60 m/s, where its real eigenvalues give 0.21 (it diverges at 67
+        m/s). A warning says so where that matters (the margin below 0, or at a solution of an `Opti` below 0.5) and the two
+        differ by more than 0.02. Only symmetric deflections: not roll or ailerons.
 
         Parameters
         ----------

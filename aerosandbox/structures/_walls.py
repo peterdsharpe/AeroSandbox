@@ -15,8 +15,10 @@ Lane "walls" (2 January 2027) checked this idealization against a shell model wi
 code (fe.py): divergence within 5% on metal boxes with flat ribs, within 1% on Feather's wing as built.
 
 One sparse symmetric solve gives every load case: SciPy's LU for numbers (with Jacobi scaling), CasADi's LDL in an
-`Opti` (exact derivatives, by the same factorization), a dense solve for PyTorch and JAX. Float64 throughout: the
-stiffnesses of Feather's carbon strip and Mylar film differ by 4.5e8 after the scaling, so float32 would lose the twist.
+`Opti` (exact derivatives, by the same factorization), a dense solve for PyTorch and JAX. In double precision whatever
+comes in, the results in the precision that came (JAX needs it enabled): the stiffnesses of Feather's carbon strip and
+Mylar film differ by 4.5e8 after the scaling, and in single precision, the divergence margin of a balsa box read 0.14
+for 0.42.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from typing import Any
 import numpy as onp
 
 import aerosandbox.numpy as np
-from aerosandbox.numpy._dispatch import check_at_solution, hold
+from aerosandbox.numpy._dispatch import call_later, check_at_solution, hold
 from aerosandbox.structures._built_up import _quadrature, _rectangle_torsion, _values
 
 _GRAVITY = 9.81  # [m/s^2], as AeroSandbox's dynamics
@@ -35,6 +37,38 @@ _GRAVITY = 9.81  # [m/s^2], as AeroSandbox's dynamics
 
 def _norm(a, b):
     return np.sqrt(a**2 + b**2)
+
+
+def _double(x, name: str):
+    """`x` in double precision, if it is of PyTorch or JAX (numbers and unknowns are)."""
+    library = np.library_of(x)
+    if library == "jax":
+        import jax
+
+        if not jax.config.jax_enable_x64:
+            raise ValueError(f"The walls along the span of the structure '{name}' (`deflections()`, `divergence_margin()`) are "
+                             "solved in double precision, as its members' stiffnesses span decades that single precision "
+                             "loses. JAX allows it once enabled: `jax.config.update(\"jax_enable_x64\", True)` at the start "
+                             "of the script.")  # fmt: skip
+    return np.change_precision(x) if library in ("torch", "jax") else x
+
+
+def _float_types(*arrays) -> list:
+    """The types of the floats of the arrays of PyTorch and JAX among these, and among the values of dictionaries there."""
+    found = []
+    for x in arrays:
+        for v in x.values() if isinstance(x, dict) else (x,):
+            if np.library_of(v) in ("torch", "jax") and "float" in str(v.dtype):
+                found.append(v.dtype)
+    return found
+
+
+def _cast_back(x, types: list):
+    """`x` of PyTorch or JAX in the widest of these types, where that is below double precision (what came in)."""
+    if not types or np.library_of(x) not in ("torch", "jax"):
+        return x
+    widest = max(types, key=lambda t: t.itemsize)
+    return x if widest.itemsize >= 8 else np.change_precision(x, widest)
 
 
 class _Walls:
@@ -248,7 +282,14 @@ class _Walls:
         nd = self.nd
         fixed = onp.array([n, n + 1, n + 2, *held])
         self.free = onp.setdiff1d(onp.arange(self.P * nd), fixed)
-        self._groups(y, dy, arc, area, Gt, GJ)
+        # In double precision, whatever comes in (the results go back to that): the members' stiffnesses span decades
+        # (Feather's carbon strip and its film 4.5e8 apart, after the scaling), which single precision loses
+        self.types = _float_types(self.X, self.Z, self.EA, arc, area, Gt, GJ)
+        double = functools.partial(_double, name=self.name)
+        self.X, self.Z, self.EA, self.y, self.shift = map(double, (self.X, self.Z, self.EA, y, shift))
+        self.webs = [tuple(double(v) if k in (2, 4, 5, 6) else v for k, v in enumerate(w)) for w in self.webs]
+        dy = (self.y[..., e0 + 1] - self.y[..., e0])[..., None]
+        self._groups(self.y, dy, *map(double, (arc, area, Gt, GJ)))
 
     @staticmethod
     def _link(A, B, shift, what):
@@ -355,6 +396,7 @@ class _Walls:
     def solve(self, F):
         """The unknowns (..., P, n + 3) under generalized forces F (..., P, 3) at the places' v, w, theta."""
         nd, P, n = self.nd, self.P, self.n
+        F = _double(F, self.name)
         every = np.concatenate([0 * F[..., :1] * onp.zeros(n), F], axis=-1)  # No forces along the span
         Ff = np.reshape(every, (*np.shape(F)[:-2], P * nd))[..., self.free]
         library = np.library_of([F, *[g[1] for g in self.groups], *[g[2] for g in self.groups]])
@@ -559,6 +601,8 @@ class _Span:
         self.start, self.along, self.name = yz[:-1], np.stack(along, axis=-1), wing.name
         self.direction = steps / self.lengths[..., None]
         self.x0 = secs._le[0][..., 0]
+        ends = [wing._compute_points(f, 0.0)[..., 0] for f in (0.0, 1.0)]  # The x of each cross-section's chord's ends
+        self.fore, self.aft, self.structure = np.fmin(*ends), np.fmax(*ends), secs.name
         self.left = hold(lambda d: bool(onp.sum(d[..., 0]) < 0), steps, message=f"whether the wing '{wing.name}' runs to the left")
         if self.left:
             self.start, self.direction = self.start * onp.array([-1.0, 1.0]), self.direction * onp.array([-1.0, 1.0])
@@ -580,13 +624,29 @@ class _Span:
         flip = onp.array([-1.0, 1.0]) if other != self.left else 1.0
         yz = yz * flip
 
-        def nearest(yz, start, direction, lengths):  # The bay that each point lies over (least distance to its segment)
-            d = yz[:, None, :] - start[None]
+        def nearest(yz, start, direction, lengths, x, along, fore, aft):  # The bay that each point lies over (least distance to
+            d = yz[:, None, :] - start[None]  # its segment), where it lies within a chord of the wing's chord there
             t = onp.clip(onp.sum(d * direction[None], axis=-1), 0, lengths[None])
             off = onp.linalg.norm(d - t[..., None] * direction[None], axis=-1)
-            return tuple(int(k) for k in onp.argmin(off, axis=-1))
+            k = onp.argmin(off, axis=-1)
+            i = onp.arange(len(k))
+            s = along[k] + onp.sum(d[i, k] * direction[k], axis=-1)
+            f = t[i, k] / lengths[k]
+            fore_k, aft_k = fore[k] + f * (fore[k + 1] - fore[k]), aft[k] + f * (aft[k + 1] - aft[k])
+            chord = aft_k - fore_k
+            misses = [(fore_k - x, "ahead of its leading edge"), (x - aft_k, "aft of its trailing edge"), (s - along[-1], "beyond its tip"),
+                      (-s, "inboard of its root")]  # fmt: skip
+            for distance, where in misses:
+                if onp.any(distance > chord):
+                    j = int(onp.argmax(distance - chord))
+                    raise ValueError(f"The loads given to the structure '{self.structure}' lie off its wing '{self.name}': the load at "
+                                     f"x = {x[j]:.3g} m, {s[j]:.3g} m along the span, lies {distance[j]:.3g} m {where} there, more than "
+                                     f"a chord ({chord[j]:.3g} m). Are they of another wing? `get_spanwise_loads(wing)` takes the "
+                                     "wing, by default the airplane's first.")  # fmt: skip
+            return tuple(int(j) for j in k)
 
-        k = onp.array(hold(nearest, yz, self.start, self.direction, self.lengths, message=f"in which bay of the wing '{self.name}' each load lies"), dtype=int)
+        k = onp.array(hold(nearest, yz, self.start, self.direction, self.lengths, points[..., 0], self.along, self.fore, self.aft,
+                           message=f"in which bay of the wing '{self.name}' each load lies"), dtype=int)  # fmt: skip
         d = yz - self.start[k]
         s = self.along[k] + _dot(d, self.direction[k])
         out = [s, points[..., 0] - self.x0, _dot(d, self.up[k])]
@@ -710,19 +770,18 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
     with onp.errstate(divide="ignore", invalid="ignore"):  # (0 / 0 at the root, which holds it)
         axis = secs._f0 - th[1] / th[2]
     x_line = secs._f0 * secs.chord + walls.shift
-    return _Deflections(secs.name, secs.y, w[0] - x_line * th[0], th[0], walls.member_forces(u[0]), axis)
+    back = functools.partial(_cast_back, types=walls.types + _float_types(loads))
+    forces = {name: back(f) for name, f in walls.member_forces(u[0]).items()}
+    return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis))
 
 
 ##### Divergence
 
-_STEPS = 20  # Of the power iteration: where q M's leading eigenvalue is near 1, it gives it to 1e-5 (lane "walls")
-
-
 def _feedback(secs, airplane, op_point):
     """
-    M (P, P) [1/Pa]: the twist [rad] of the wing's right half at each place per unit dynamic pressure and per radian of
-    twist at each place (both halves alike), by the vortex lattice's lift on its strips and the walls; the places' span
-    fractions.
+    M (P - 1, P - 1) [1/Pa]: the twist [rad] of the wing's right half at each place but the root (held) per unit dynamic
+    pressure and per radian of twist at each place (both halves alike), by the vortex lattice's lift on its strips and the
+    walls; and the types of the floats of the air loads (`_float_types()`).
     """
     from aerosandbox.aerodynamics.aero_3D import vortex_lattice_method
     from aerosandbox.aerodynamics.aero_3D.horseshoe_loads import _components
@@ -754,39 +813,82 @@ def _feedback(secs, airplane, op_point):
     # Each strip's angle: the mean over its panels' collocation points of its sections' twist, linear between the places
     yp = walls.y[..., walls.first]
     T = onp.kron(onp.eye(n), onp.ones((1, per)) / per) @ _hats(span.local(vlm.collocation_points[panels])[0], yp)  # (n, P)
-    # The forces at the places per radian of twist at each place (P, P, 3), and the twist they make: the feedback on the
-    # places' twist, of the same eigenvalues as that on the strips' (one solve with a column for each place, not each strip)
-    u = walls.solve(np.sum(F[:, None] * T[:, :, None, None], axis=0))
-    M = u[..., walls.n + 2]  # (columns, rows)
-    eta = onp.asarray(_values(yp), dtype=float) / max(float(onp.max(_values(yp))), 1e-300)
-    return np.swapaxes(M, 0, 1), eta
+    # The forces at the places per radian of twist at each place but the root, which is held (P - 1, P, 3), and the twist
+    # they make: the feedback on the places' twist, of the same eigenvalues as that on the strips' (one solve with a column
+    # for each place, not each strip)
+    u = walls.solve(np.sum(F[:, None] * T[:, 1:, None, None], axis=0))
+    M = u[..., 1:, walls.n + 2]  # (columns, rows)
+    return np.swapaxes(M, 0, 1), _float_types(F)
 
 
-def _divergence_check(name: str):
+def _leading(M):
     """
-    Of numbers: where the power steps' margin is not the wing's, a warning's text (None where it is). The wing's margin is
-    1 - q lambda of the largest real eigenvalue of M (1 where none is positive); the two may differ where a pair of complex
-    eigenvalues leads. Said where they differ by more than 0.02 and the margin reads too high, or binds on the safe side.
+    The eigenvalue of M (..., P, P) of the largest real part, a + b i with b >= 0: (a, b), each (...,). Found by numbers
+    from the whole spectrum wherever it is evaluated (at each iterate of an `Opti`), with exact derivatives by the implicit
+    function theorem on M r = lambda r, r = x + y i normalized as found (`np.differentiate_root()`). Where two eigenvalues
+    meet, the derivative has no bound; exactly there, the direction in which the equations are singular (to rounding) is
+    left out, so that it stays a number.
+    """
+    P = np.shape(M)[-1]
+    batch = np.shape(M)[:-2]
+
+    def found(M):  # Of M / s, s its spectral radius: the root (x, y, a, b), the normalization, s, the Jacobian
+        M = onp.asarray(M, dtype=float)
+        lam, R = onp.linalg.eig(M)
+        s = onp.max(onp.abs(lam), axis=-1, initial=0.0)
+        s = onp.where(s > 0, s, 1.0)
+        k = onp.argmax(lam.real, axis=-1)[..., None]
+        lam, r = onp.take_along_axis(lam, k, -1)[..., 0], onp.take_along_axis(R, k[..., None, :], -1)[..., 0]
+        flip = lam.imag < 0  # Of a pair, the one with b > 0; |r| = 1
+        lam, r = onp.where(flip, lam.conj(), lam) / s, onp.where(flip[..., None], r.conj(), r)
+        x, y, a, b = r.real, r.imag, lam.real[..., None, None], lam.imag[..., None, None]
+        N, eye = M / s[..., None, None], onp.eye(P)
+        column, row, zeros = x[..., :, None], x[..., None, :], onp.zeros((*onp.shape(s), 1, 2))
+        J = onp.concatenate([
+            onp.concatenate([N - a * eye, b * eye, -column, y[..., :, None]], axis=-1),
+            onp.concatenate([-b * eye, N - a * eye, -y[..., :, None], -column], axis=-1),
+            onp.concatenate([row, y[..., None, :], zeros], axis=-1),
+            onp.concatenate([-y[..., None, :], row, zeros], axis=-1),
+        ], axis=-2)  # fmt: skip
+        U, S, Vt = onp.linalg.svd(J)
+        S = onp.where(S > S[..., :1] * (2 * P + 2) * onp.finfo(float).eps, S, S[..., :1])
+        return onp.concatenate([x, y, a[..., 0], b[..., 0]], axis=-1), onp.concatenate([x, y], axis=-1), s, (U * S[..., None, :]) @ Vt
+
+    n = 2 * P + 2
+    root, c, s, J = call_later(found, ((*batch, n), (*batch, 2 * P), batch, (*batch, n, n)), [M])
+    N = M / s[..., None, None]
+
+    def residual(root):
+        x, y, a, b = root[..., :P], root[..., P : 2 * P], root[..., 2 * P : 2 * P + 1], root[..., 2 * P + 1 :]
+        Nx, Ny = (N @ x[..., None])[..., 0], (N @ y[..., None])[..., 0]
+        cx, cy = c[..., :P], c[..., P:]
+        return np.concatenate([Nx - a * x + b * y, Ny - b * x - a * y, np.sum(cx * x + cy * y, axis=-1, keepdims=True) - 1,
+                               np.sum(cx * y - cy * x, axis=-1, keepdims=True)], axis=-1)  # fmt: skip
+
+    root = np.differentiate_root(residual, root, jacobian=J)
+    return root[..., 2 * P] * s, root[..., 2 * P + 1] * s
+
+
+def _pair_check(name: str, in_opti: bool):
+    """
+    Of numbers: where a pair of complex eigenvalues of M leads, the margin matters (below 0; at a solution of an `Opti`,
+    below 0.5, as a factor on the speed would hold it), and it lies more than 0.02 below that of the real eigenvalues alone,
+    a sentence that says so.
     """
 
-    def check(M, q, margin, density):
-        eigenvalues = onp.linalg.eigvals(onp.asarray(M, dtype=float))
-        size = onp.max(onp.abs(eigenvalues), axis=-1, keepdims=True, initial=1e-300)
-        real = onp.where(onp.abs(eigenvalues.imag) <= 1e-9 * size, eigenvalues.real, 0.0)
-        lam = onp.fmax(onp.max(real, axis=-1), 0.0)
-        exact = 1 - onp.asarray(q, dtype=float) * lam
+    def check(M, q, margin):
+        lam = onp.linalg.eigvals(onp.asarray(M, dtype=float))
+        lead = onp.take_along_axis(lam, onp.argmax(lam.real, axis=-1)[..., None], -1)[..., 0]
+        real = onp.max(onp.where(lam.imag == 0, lam.real, -onp.inf), axis=-1)
         margin = onp.asarray(margin, dtype=float)
-        unsafe, safe = margin > exact + 0.02, (margin < exact - 0.02) & (margin < 0.02)
-        if not onp.any(unsafe | safe):
+        alone = onp.broadcast_to(1 - onp.asarray(q, dtype=float) * real, onp.shape(margin))
+        said = (onp.broadcast_to(lead.imag, onp.shape(margin)) != 0) & (alone > margin + 0.02) & (margin < (0.5 if in_opti else 0.0))
+        if not onp.any(said):
             return None
-        k = onp.unravel_index(int(onp.argmax(onp.abs(margin - exact) * (unsafe | safe))), onp.shape(margin)) if onp.ndim(margin) else ()
-        lam_k = float(onp.broadcast_to(lam, onp.shape(margin))[k])
-        rho = float(onp.broadcast_to(density, onp.shape(margin))[k])
-        speed = f"diverges at {onp.sqrt(2 / (rho * lam_k)):.3g} m/s" if lam_k > 0 else "does not diverge"
-        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.3g}, but the wing's is {float(exact[k]):.3g} "
-                f"(it {speed}): a pair of complex eigenvalues of its aeroelastic feedback leads the power steps, whose margin is "
-                "then not the divergence's" + (", here too high." if unsafe[k] else ", here on the safe side, so the design is "
-                "stiffer than it needs.") + " Hold the margin with a factor that covers the difference.")  # fmt: skip
+        k = onp.unravel_index(int(onp.argmax(onp.where(said, alone - margin, -onp.inf))), onp.shape(margin)) if onp.ndim(margin) else ()
+        return (f"The divergence margin of the structure '{name}' reads {float(margin[k]):.2f}, on the safe side: a pair of complex "
+                "eigenvalues of its aeroelastic feedback leads, by which the wing does not diverge; by its real eigenvalues "
+                f"alone, it is {float(alone[k]):.2f}.")  # fmt: skip
 
     return check
 
@@ -798,14 +900,9 @@ def divergence_margin(secs, airplane, op_point):
     if shape:  # The air's influence depends on the Mach number of each case
         feedback = [_feedback(secs, airplane, op_point[index]) for index in onp.ndindex(*shape)]
         M = np.reshape(np.stack([f[0] for f in feedback], axis=0), (*shape, *np.shape(feedback[0][0])))
-        eta = feedback[0][1]
+        types = feedback[0][1]
     else:
-        M, eta = _feedback(secs, airplane, op_point)
-    q_ = np.asarray(q)[..., None]
-    m = onp.sin(onp.pi / 2 * onp.clip(eta, 0, 1)) + 0 * q_
-    for _ in range(_STEPS):  # Shifted: (I + q M) has the leading eigenvalue of M first where it is real and positive
-        m = m + q_ * (M @ m[..., None])[..., 0]
-        m = m / np.sqrt(np.sum(m**2, axis=-1))[..., None]
-    margin = 1 - q * np.sum(m * (M @ m[..., None])[..., 0], axis=-1)
-    check_at_solution(_divergence_check(secs.name), M, q, margin, op_point.atmosphere.density())
-    return margin
+        M, types = _feedback(secs, airplane, op_point)
+    margin = 1 - q * _leading(M)[0]
+    check_at_solution(_pair_check(secs.name, np.library_of([M, q]) == "unsolved"), M, q, margin)
+    return _cast_back(margin, secs._walls_model().types + types + _float_types(q))
