@@ -141,7 +141,7 @@ print(f"Members along the span: {sections.mass() * 1000:.2f} g; the parts: "
       f"{sum(groups[g] for g in ('spar_cap', 'shear_web', 'skin', 'film', 'leading_edge', 'trailing_edge')) * 1000:.2f} g")
 ```
 
-The ribs and the aileron's spars are not in `mass()`. The shear center lies ahead of the web, inside the D-box: that is the wing's elastic axis, for `AeroelasticAnalysis(axis_x_over_c=)`. A stiff member on a soft wall, such as a carbon trailing-edge strip on film, pulls the shear center aft (to 0.38 of the chord on Feather), and near the root, which holds the section's warping, the wing then twists less and about another axis, which only a model of the walls along the span gives. For loads along the spar, at the stations (`sections.y` runs along it, and a lift per span is `sections.cos_sweep` times that per length along it), `sections.margins(bending_moment=, shear=, torque=)` gives each member's margins, by mode, with its source; in an optimization, `opti.subject_to(margins.constraints())` holds them, and `sizing()` says, of a solution, what sizes each member and where. The torque is about the structure's line, the caps' x/c, as the bending moment and the shear are along it. The `"torque"` and `"bending_moment"` of `get_spanwise_loads()` are about the span and the x-axis, which on a swept wing are not the line's (at 30° of sweep, its bending moment is 14% low): turn its `"internal_M_g"` to the line, as the example in its docstring does, and that of `sections.margins()`. Here, a pull-up at 5 g, its lift spread evenly along the span at the quarter chord, 0.05 of the chord ahead of the caps:
+The ribs and the aileron's spars are not in `mass()`. The shear center lies ahead of the web, inside the D-box: that is the wing's elastic axis, for `AeroelasticAnalysis(axis_x_over_c=)`. A stiff member on a soft wall, such as a carbon trailing-edge strip on film, pulls the shear center aft (to 0.38 of the chord on Feather), and near the root, which holds the section's warping, the wing then twists less and about another axis, which only a model of the walls along the span gives. For loads along the spar, at the stations (`sections.y` runs along it, and a lift per span is `sections.cos_sweep` times that per length along it), `sections.margins(bending_moment=, shear=, torque=)` gives each member's margins, by mode, with its source; in an optimization, `opti.subject_to(margins.constraints())` holds them, and `sizing()` says, of a solution, what sizes each member and where. The torque is about the structure's line, the caps' x/c, as the bending moment and the shear are along it. The `"torque"` and `"bending_moment"` of `get_spanwise_loads()` are about the span and the x-axis, which on a swept wing are not the line's (at 30° of sweep, its bending moment is 14% low): give `sections.margins(loads)` the dictionary itself, which turns its strips' forces to the line, as below. Here, a pull-up at 5 g, its lift spread evenly along the span at the quarter chord, 0.05 of the chord ahead of the caps:
 
 ```{python}
 y, c = sections.y, sections.chord * sections.cos_sweep  # Along the spar, and the chord of the section normal to it
@@ -170,6 +170,12 @@ loads = asb.LiftingLine(glider, at_4_g).get_spanwise_loads(glider.wings[0])
 print(f"Lift: {2 * np.sum(loads['lift_per_span'] * loads['width']) / (sol(mass) * 9.81):.2f} times the weight")
 d = sections.deflections(loads, load_factor=4)
 print(d)
+```
+
+`sections.margins(loads)` takes the same loads, the air's, with plane sections, quickly; `d.margins()` reads them by the walls' own strains, right also near the root and on open walls:
+
+```{python}
+print(sections.margins(loads).sizing())
 ```
 
 The cambered airfoil's nose-down moment twists the tip nose down, and the lift, a little aft of the axis, adds to it. The twist is that of the streamwise chord, as `twist_deg` has it: the air sees it. `d.deflection`, `d.twist` and `d.forces["spar cap (upper)"]` are arrays at the stations, the load cases first; with a batch of operating points, each case has its own.

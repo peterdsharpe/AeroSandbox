@@ -1934,6 +1934,51 @@ def test_structure_walls_margins():
             assert largest(w)[middle] == pytest.approx(largest(b)[middle], rel=0.015)
 
 
+def test_structure_sections_take_the_loads_of_an_analysis():
+    """
+    `sections.margins(loads)` takes `get_spanwise_loads()` as it comes: swept 30 degrees, its bending moment and torque
+    about the line are those of `"internal_M_g"` turned to it (at 30 degrees, its own 'bending_moment' is 14% low and
+    its 'torque' off in sign); straight, the same margins as the keywords of its 'bending_moment', 'shear' and 'torque';
+    of the left half, of the right; loads and keywords together raise.
+    """
+    from aerosandbox.structures import Material
+    from aerosandbox.structures._walls import line_loads
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    carbon = mfg.Stock("carbon", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    foil = asb.KulfanAirfoil("naca2412")
+    for sweep in (30.0, 0.0):
+        wing = asb.Wing(name="Wing", symmetric=True, xsecs=[asb.WingXSec(xyz_le=[y * onp.tan(onp.radians(sweep)), y, 0], chord=0.2, airfoil=foil)
+                                                            for y in onp.linspace(0, 1.0, 3)])  # fmt: skip
+        secs = mfg.WingStructure(items=[mfg.SparCap(0.4, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]).sections(wing)
+        analysis = asb.VortexLatticeMethod(asb.Airplane(wings=[wing]), asb.OperatingPoint(velocity=20.0, alpha_deg=5.0), spanwise_resolution=24)
+        loads = analysis.get_spanwise_loads(wing, axis_x_over_c=0.4)
+        M, V, T = (onp.asarray(v) for v in line_loads(secs, loads))
+        y = onp.asarray(secs.y)
+        # The reference: its moment about the line, turned to it at each strip, interpolated along the line
+        xyz = onp.stack([loads["x"], loads["y"], loads["z"]], axis=-1)
+        line = onp.gradient(xyz, axis=0)
+        line = line / onp.linalg.norm(line, axis=-1, keepdims=True)
+        normal = onp.array([1.0, 0.0, 0.0]) - line[:, :1] * line
+        normal = normal / onp.linalg.norm(normal, axis=-1, keepdims=True)
+        cos_sweep = onp.linalg.norm(line[:, 1:], axis=-1)
+        along = loads["distance_from_root"][0] / cos_sweep[0] + onp.concatenate([[0], onp.cumsum(onp.diff(loads["distance_from_root"]) / cos_sweep[1:])])
+        inside = (y > along[0]) & (y < along[-1])
+        for mine, theirs in ((M, onp.sum(loads["internal_M_g"] * normal, axis=-1)), (V, loads["shear"]), (T, onp.sum(loads["internal_M_g"] * line, axis=-1))):
+            assert mine[inside] == pytest.approx(onp.interp(y[inside], along, theirs), abs=0.01 * onp.max(onp.abs(M)))
+        if sweep:
+            assert M[0] > 1.1 * float(loads["bending_moment"][0])
+            left = analysis.get_spanwise_loads(wing, side="left", axis_x_over_c=0.4)
+            assert onp.asarray(line_loads(secs, left)) == pytest.approx(onp.asarray(line_loads(secs, loads)), rel=1e-6, abs=1e-9)
+        else:
+            by_hand = secs.margins(**{k: onp.interp(y, along, loads[k]) for k in ("bending_moment", "shear", "torque")})
+            for a, b in zip(secs.margins(loads).rows, by_hand.rows):
+                at = lambda row: (lambda r: r.max(axis=-1) if row["points"] else r)(onp.asarray(row["failure_index"]))[..., inside]  # noqa: E731
+                assert at(a) == pytest.approx(at(b), rel=0.02, abs=0.02 * onp.max(onp.abs(at(b))))
+    with pytest.raises(ValueError, match="not both"):
+        secs.margins(loads, shear=1.0)
+
+
 def _feather_planform() -> asb.Wing:
     """The tests' Feather planform: its spar line straight and level, 12.8 degrees of dihedral, its root airfoil."""
     eta = onp.arange(8) / 7

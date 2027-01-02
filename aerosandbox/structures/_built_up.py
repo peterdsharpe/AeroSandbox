@@ -2150,10 +2150,13 @@ class _Sections:
         """
         return torque - shear * self._line_offset
 
-    def margins(self, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
+    def margins(self, loads: dict | None = None, *, bending_moment=0.0, shear=0.0, torque=0.0) -> "_Margins":
         """
         The margins of each member at the stations, under the loads that the structure must carry there (times a factor
-        of safety, if any), each at the stations (..., n_stations), its leading axes several load cases:
+        of safety, if any): `loads`, the dictionary of `get_spanwise_loads()` as it comes (either half; several load
+        cases lead), as `deflections(loads)` takes it, each strip's force at its point turned to the line at each station
+        (those outboard of the station's plane normal to the line); or, for loads of one's own, each at the stations
+        (..., n_stations), its leading axes several load cases:
         `bending_moment` about the axis normal to the line in the wing's plane (positive bends the tip up), `shear`
         (positive up) and `torque` about the line itself (nose up), the line at the first `SparCap`'s x/c, where `y` runs
         (so a lift ahead of it, as at the quarter chord, twists the nose up). These are a beam's along the line, as
@@ -2164,39 +2167,23 @@ class _Sections:
         checks none.
 
         `get_spanwise_loads()` gives its 'torque' and 'bending_moment' about the span and the x-axis, which are not the
-        line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): turn
-        its moment to the line, as here (of the right half, the default; of the left half, the negatives of both).
+        line's on a swept wing (at 30 degrees, the bending moment 14% low, the torque -7.39 N m where it is -0.12): give
+        `loads` itself, which turns them. These margins are of plane sections, quick; near the root and where a stiff
+        member lies on an open wall, take `deflections(loads).margins()`, by the walls' own strains.
 
         Examples
         --------
-        >>> from aerosandbox.structures import Material
-        >>> sheet = mfg.Stock("balsa sheet 0.8 mm", "sheet", density=160, thickness=0.8e-3, material=Material(
-        >>>     elastic_modulus=3.5e9, shear_modulus=0.15e9, density=160, axial_strength=12e6, shear_strength=1.5e6))
-        >>> strip = mfg.Stock("carbon strip 0.3 x 3 mm", "strip", density=1550, thickness=0.3e-3, width=3e-3,
-        >>>     material=Material(elastic_modulus=140e9, shear_modulus=5e9, density=1550, axial_strength=1.2e9,
-        >>>                       shear_strength=50e6))
-        >>> structure = mfg.WingStructure(items=[
-        >>>     mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(sheet), mfg.Skin(sheet, chord=(0, 0.31))])
-        >>> sections = structure.sections(wing)
-        >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing, axis_x_over_c=0.3)  # The line
-        >>> xyz = np.stack([loads["x"], loads["y"], loads["z"]], axis=-1)  # Along the line
-        >>> line = np.gradient(xyz, axis=0)
-        >>> line = line / np.linalg.norm(line, axis=-1, keepdims=True)  # Its direction, outboard
-        >>> normal = np.array([1.0, 0.0, 0.0]) - line[:, :1] * line
-        >>> normal = normal / np.linalg.norm(normal, axis=-1, keepdims=True)  # Normal to it, in the wing's plane
-        >>> cos_sweep = np.linalg.norm(line[:, 1:], axis=-1)
-        >>> y = loads["distance_from_root"][0] / cos_sweep[0] + np.cumulative_trapezoid(
-        >>>     1 / cos_sweep, loads["distance_from_root"], initial=0)  # Along the line, as `sections.y` [m]
-        >>> def at_stations(f):  # Past the first and the last strip, the nearest strip's
-        >>>     return np.interp(sections.y, y, f)
-        >>> margins = sections.margins(
-        >>>     bending_moment=at_stations(np.sum(loads["internal_M_g"] * normal, axis=-1)),  # Tip up
-        >>>     shear=at_stations(loads["shear"]),
-        >>>     torque=at_stations(np.sum(loads["internal_M_g"] * line, axis=-1)),  # Nose up
-        >>> )
-        >>> print(margins.sizing())
+        >>> loads = asb.VortexLatticeMethod(airplane, op_point).get_spanwise_loads(wing)
+        >>> print(structure.sections(wing).margins(loads).sizing())
         """
         self._check_held()
+        if loads is not None:
+            if not all(isinstance(v, float) and v == 0.0 for v in (bending_moment, shear, torque)):
+                raise ValueError("`margins()` takes `loads` of `get_spanwise_loads()`, or `bending_moment=`, `shear=` and "
+                                 "`torque=` of one's own, not both.")  # fmt: skip
+            from aerosandbox.structures._walls import line_loads
+
+            bending_moment, shear, torque = line_loads(self, loads)
         return _Margins(self, bending_moment, shear, torque)
 
     def _walls_model(self):

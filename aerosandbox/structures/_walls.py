@@ -941,6 +941,35 @@ def deflections(secs, loads: dict, load_factor=None) -> _Deflections:
     return _Deflections(secs.name, secs.y, back(w[0] - x_line * th[0]), back(th[0]), forces, back(axis), (secs, walls, u[0], single))
 
 
+def line_loads(secs, loads: dict):
+    """
+    See `_Sections.margins(loads)`: of the strips of `get_spanwise_loads()` (either half), the bending moment (tip up),
+    shear (up) and torque (nose up) about the sections' line at the stations (..., S), of the strips outboard of each
+    station's plane normal to the line (which, held), each force at its point and each couple about the span.
+    """
+    for key in ("x", "y", "z", "width", "F_g_per_span", "torque_per_span"):
+        if key not in loads:
+            raise ValueError(f"`margins(loads)` takes the dictionary of `get_spanwise_loads()` as it comes; this one has no '{key}'.")
+    walls, span = secs._walls_model(), _Span(secs)
+    width = np.asarray(loads["width"])
+    points = np.stack([np.asarray(loads[k]) for k in ("x", "y", "z")], axis=-1)
+    s, x, z, Fx, Fz = span.local(points, np.asarray(loads["F_g_per_span"]) * width[..., None])
+    couple = np.asarray(loads["torque_per_span"]) * width
+    # The line at the stations, in the wing's axes (aft, along the span, up): its place and its slope aft per span
+    S, X = walls.y, secs._f0 * secs.chord + walls.shift
+    e0 = walls.e0
+    slope = walls._at_stations((X[..., e0 + 1] - X[..., e0]) / (S[..., e0 + 1] - S[..., e0]))
+    g = np.sqrt(1 + slope**2)
+    dx, ds = x[..., None, :] - X[..., :, None], s[..., None, :] - S[..., :, None]  # (..., S, N)
+    past = hold(lambda dx, ds, t: tuple(bool(v) for v in onp.ravel(dx * t[..., None] + ds > 0)), dx, ds, slope,
+                message=f"which strips lie outboard of each station of the structure '{secs.name}'")  # fmt: skip
+    outboard = onp.reshape(onp.array(past, dtype=float), onp.shape(_values(dx)))
+    Fx, Fz, z, couple = (v[..., None, :] for v in (Fx, Fz, z, couple))
+    m_x, m_s = ds * Fz, z * Fx - dx * Fz + couple  # The moment about the station's point (its component up is of drag)
+    along = lambda v: np.sum(outboard * v, axis=-1)  # noqa: E731
+    return along(m_x - m_s * slope[..., None]) / g, along(Fz + 0 * dx), along(m_x * slope[..., None] + m_s) / g
+
+
 ##### Divergence
 
 def _feedback(secs, airplane, op_point):
