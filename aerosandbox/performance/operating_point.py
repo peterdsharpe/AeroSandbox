@@ -5,10 +5,23 @@ import aerosandbox.numpy as np
 from typing import Literal, Sequence
 from aerosandbox.tools.string_formatting import trim_string
 import inspect
+import numpy as _onp
 from aerosandbox.numpy.typing import Vectorizable
 
 # The axes of `OperatingPoint.convert_axes()`
 _Axes = Literal["geometry", "body", "wind", "stability"]
+
+
+def _snapshot(x):
+    """A copy of the values of a number or NumPy array, which changes in place can't change; others stay themselves."""
+    return _onp.array(x, dtype=float) if np.library_of(x) is None else x
+
+
+def _is_same(x, snapshot) -> bool:
+    """Whether `x` is still what `_snapshot()` kept: the same values, or the same object."""
+    if type(snapshot) is not _onp.ndarray:
+        return x is snapshot
+    return np.library_of(x) is None and _onp.array_equal(_onp.asarray(x, dtype=float), snapshot, equal_nan=True)
 
 
 class OperatingPoint(AeroSandboxObject):
@@ -26,6 +39,10 @@ class OperatingPoint(AeroSandboxObject):
     ... )
     >>> dynamic_pressure = op_point.dynamic_pressure()  # [Pa]
     """
+
+    # The flight path angle of the `Trim` whose operating point this is, with the inputs that it belongs to (see
+    # `_set_flight_path_angle_deg()`): kept by copies, but not in the tree of JAX and PyTorch, as results are
+    _results = ("_flight_path",)
 
     def __init__(
         self,
@@ -103,6 +120,30 @@ class OperatingPoint(AeroSandboxObject):
                 "r": self.r,
             }
         )
+
+    def _set_flight_path_angle_deg(self, angle_deg: Vectorizable) -> None:
+        """
+        Keep the flight path angle [deg] of a `Trim` at this operating point, for the values that its inputs have now;
+        none, where it is 0 (numbers), so that the operating point of level flight is as any other.
+        """
+        if np.library_of(angle_deg) is None and not _onp.any(angle_deg):
+            self.__dict__.pop("_flight_path", None)
+        else:
+            self._flight_path = (angle_deg, [_snapshot(getattr(obj, name)) for obj, name in self._inputs()])
+
+    def _get_flight_path_angle_deg(self) -> Vectorizable | None:
+        """
+        The flight path angle [deg] that `_set_flight_path_angle_deg()` kept, if each input is still the same: the same
+        values of numbers and NumPy arrays, or the same variable of an `Opti` or tensor. Else, and if none was kept, None.
+        """
+        kept = getattr(self, "_flight_path", None)
+        if kept is None:
+            return None
+        angle_deg, snapshots = kept
+        inputs = [getattr(obj, name) for obj, name in self._inputs()]
+        if len(inputs) != len(snapshots) or not all(map(_is_same, inputs, snapshots)):
+            return None
+        return angle_deg
 
     def get_new_instance_with_state(
         self,

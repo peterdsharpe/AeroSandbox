@@ -3821,8 +3821,11 @@ class Opti:
         """Solve the problem from a point. `on_end()` runs when the engine stops, also with an error."""
         import time
 
+        from aerosandbox.modeling.black_box import _FAILED_CHECKS
+
         self._is_solved, self._solve_is_traced = False, False
         failures = _unsolved.failures.count  # Of solves inside, see `_unsolved.call_later()`
+        failed_checks = _FAILED_CHECKS.count  # Of the complex steps of black boxes
         wall_time, cpu_time = time.perf_counter(), time.process_time()
         _solves.count += 1
         _solves.running.append(_solves.count)
@@ -3845,6 +3848,9 @@ class Opti:
         values = {**start, **values}
         self._newest_values, self._newest_stats, self._is_solved = values, stats, True
         sol = OptiSol(self, _values=values, _stats=stats, _has_derivatives=has_derivatives)
+        failed_check = _FAILED_CHECKS.error
+        if _FAILED_CHECKS.count > failed_checks and failed_check is not None:  # Of the model: the engine saw a failed call
+            raise failed_check from None
 
         if not stats["success"]:
             advice = (
