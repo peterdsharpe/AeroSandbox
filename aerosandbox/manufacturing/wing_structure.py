@@ -1920,9 +1920,11 @@ class WingStructure(AeroSandboxObject):
         `compressive_strength` where the material has one) and a cap's buckling on its web; each web's strength, its
         shear strength, and its buckling under compression, bending in its plane and shear together; each cover's
         strength, shear strength and buckling (compression and shear together, between its edges and the ribs,
-        curved: on each piece, its largest compression for its critical stress with its largest shear, so on the safe
-        side where they peak apart); a spar tube's strength and shear strength. Not checked: crippling, the ribs
-        (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
+        curved: along each piece, where its compression over its critical stress, with the square of its shear over its
+        own, is largest); a spar tube's strength and shear strength; that each web fits between its caps, and the
+        leading-edge stock between the covers (which, where it has no room, the sections put where the airfoil is
+        thickest: with numbers an error, in an optimization its margin says by how much). Not checked: crippling, the
+        ribs (crushing), bonds, a post-buckled skin, a skin's strength under its stress along the span and its shear
         together (each is checked alone, so a skin near both limits at one place may fail within its margins), and
         films, whose tension is not modeled (a film wrinkles at once under compression or shear; it carries its share
         of the torsion only while it stays taut).
@@ -1945,8 +1947,9 @@ class WingStructure(AeroSandboxObject):
         Use it to size spars, D-boxes and skins in early design, and for the sign of a wing's twist under load and its
         divergence. Don't use it for: the root, and where members end, of a wing whose members hang on open walls (see
         above); the twist of a wing that is both tapered and swept by 45 degrees or more (GJ about 6% high); crippling,
-        ribs, bonds, a skin after it buckles, films in tension, or a skin's combined stress and shear; or any final
-        stress report, which needs a model of the walls along the span, or finite elements, and tests.
+        ribs, bonds, a skin after it buckles, films in tension, or a skin's combined stress and shear; concentrated
+        loads and cut-outs (joiners, servo bays, holes for wires), which a section does not see; or any final stress
+        report, which needs a model of the walls along the span, or finite elements, and tests.
         """
         from aerosandbox.structures._built_up import _Sections
 

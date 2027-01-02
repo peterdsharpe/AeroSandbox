@@ -1331,6 +1331,86 @@ def test_structure_sections_warn_of_a_member_without_a_path_for_its_shear():
         mfg.WingStructure(items=[mfg.SparCap(0.45, [mfg.Layer(carbon)]), mfg.ShearWeb(balsa), mfg.Skin(thin, chord=(0, 0.45))]).sections(feather)
 
 
+def test_structure_sections_of_leading_edge_stock_without_room():
+    """
+    Leading-edge stock thicker than the gap between the covers even where the airfoil is thickest (thick skins at a
+    small tip): with numbers an error that says by how much; in an optimization the sections put it there, as where it
+    just fits, and its margin holds it, so that a solve that starts without room ends where it just fits (where the
+    sections had NaN, IPOPT stopped: Invalid_Number_Detected).
+    """
+    import warnings
+
+    from aerosandbox.structures import Material
+
+    carbon = Material(140e9, 5e9, 1550, 1.2e9, 50e6)
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 20e6, 2e6, transverse_modulus=0.05e9))
+    rod = mfg.Stock("carbon rod", "strip", 1550, thickness=3e-3, width=3e-3, material=carbon)
+    wing = _wing(asb.KulfanAirfoil("naca2412"), chords=(0.2, 0.05))  # 6 mm thick at the tip
+
+    def structure(t):
+        return mfg.WingStructure(items=[mfg.SparCap(0.3, [mfg.Layer(mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=carbon))]),
+                                        mfg.ShearWeb(balsa), mfg.Skin(balsa, chord=(0, 0.3), thickness=t), mfg.LeadingEdge(rod)])  # fmt: skip
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        structure(0.8e-3).sections(wing)
+    with pytest.raises(ValueError, match=r"its leading edge has no room between the covers at [\d.]+ m along the spar: it is [\d.]+ mm thicker"):
+        structure(2.4e-3).sections(wing)
+    opti = asb.Opti()
+    t = opti.variable(init_guess=2.4e-3, lower=0.2e-3, upper=2.5e-3)
+    secs = structure(t).sections(wing)
+    fits = {k: c for k, c in secs.margins().constraints().items() if "fits between the covers" in k}
+    assert list(fits) == ["structure: leading edge fits between the covers"]
+    opti.subject_to(list(fits.values()))
+    opti.minimize(-secs.GJ[-1])
+    sol = opti.solve(verbose=False)
+    assert onp.all(onp.isfinite(onp.asarray(sol(secs.GJ))))
+    index = next(row["failure_index"] for row in sol(secs.margins()).rows if row["mode"] == "fits between the covers")
+    assert float(onp.max(index)) == pytest.approx(1, abs=1e-6)  # Thickest where the rod just fits at the tip
+    assert 0.8e-3 < float(sol(t)) < 2.4e-3
+
+
+def test_structure_sections_find_the_inflections_that_a_moving_airfoil_brings():
+    """
+    Where an optimizer moves the airfoil, a pair of inflections may be born where its curvature was least (as the lightest
+    full skin with the airfoil free: on the upper side, 1 inflection at the start, 3 at the solution). Spare starts there
+    find them: the solve warns of no held choice, and the covers' buckling is that of the same structure of the
+    solution's numbers (which finds all three from its samples).
+    """
+    import warnings
+
+    import aerosandbox.numpy as np
+
+    from aerosandbox.structures import Material
+
+    balsa = mfg.Stock("balsa", "sheet", 160, thickness=0.8e-3, material=Material(3e9, 0.1e9, 160, 12e6, 1.5e6, transverse_modulus=0.05e9))
+    strip = mfg.Stock("carbon strip", "strip", 1550, thickness=0.3e-3, width=3e-3, material=Material(140e9, 5e9, 1550, 1.2e9, 50e6))
+    base = asb.KulfanAirfoil("sd7037")
+    moved = [0.17162725, 0.15409265, 0.34094084, 0.17251449, 0.33053209, 0.05752189, 0.21202353, 0.18972914]  # That solution's
+
+    def margins(upper):
+        foil = asb.KulfanAirfoil(upper_weights=upper, lower_weights=base.lower_weights, leading_edge_weight=base.leading_edge_weight,
+                                 TE_thickness=base.TE_thickness)  # fmt: skip
+        items = [mfg.Ribs(onp.linspace(0, 1, 8), balsa), mfg.SparCap(0.3, [mfg.Layer(strip)]), mfg.ShearWeb(balsa), mfg.Skin(balsa)]
+        secs = mfg.WingStructure(items=items).sections(_wing(foil, chords=(0.22, 0.12)))
+        return secs.margins(bending_moment=5 * (0.5 - secs.y) ** 2 / 2, shear=5 * (0.5 - secs.y))
+
+    opti = asb.Opti()
+    upper = opti.variable(init_guess=onp.asarray(base.upper_weights))
+    m = margins(upper)
+    opti.subject_to(m.constraints())
+    opti.minimize(np.sum((upper - onp.array(moved)) ** 2))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        sol = opti.solve(verbose=False)
+    assert not [str(c.message) for c in caught if "choices" in str(c.message)]
+    again = margins(onp.asarray(sol(upper)))
+    for row, number in zip(sol(m).rows, again.rows):
+        if row["mode"] == "buckling" and row["points"]:
+            largest = [onp.max(onp.asarray(r["failure_index"]), axis=-1) for r in (row, number)]
+            assert largest[0] == pytest.approx(largest[1], rel=1e-3)  # (Each climbs its own starts three steps)
+
+
 def test_structure_sections_size_a_wing_whose_layers_end_where_they_want():
     """
     A sizing solve: the caps' layer ends, the D-box's and the web's thicknesses are unknowns, the margins are the
