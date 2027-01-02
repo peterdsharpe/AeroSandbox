@@ -97,6 +97,11 @@ def test_pytorch(function):
     if function is solve_equations:
         nested = torch.vmap(torch.vmap(torch.func.grad(function)))(torch.stack([points, points.flip(0)]))
         assert torch.allclose(nested, torch.stack([expected, expected.flip(0)]), rtol=1e-9, atol=1e-12)
+    if function is optimize:  # Forward mode over the sparse solves of each case, with active limits, against reverse mode
+        loop = torch.stack([torch.func.jacrev(torch.func.jacrev(function))(point) for point in points])
+        for transform in (torch.func.hessian, lambda f: torch.func.jacfwd(torch.func.jacfwd(f))):
+            assert torch.allclose(torch.vmap(transform(function))(points), loop, rtol=1e-8, atol=1e-10)
+            assert torch.allclose(transform(function)(points[0]), loop[0], rtol=1e-8, atol=1e-10)
 
 
 @pytest.mark.parametrize("method", ["RK23", "RK45", "DOP853", "Radau", "BDF"])

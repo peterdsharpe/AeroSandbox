@@ -52,6 +52,21 @@ def test_black_box_in_objective_and_constraint():
     assert opti.solve(verbose=False)([x, y]) == pytest.approx([4, 6], abs=1e-4)
 
 
+def test_black_box_in_a_problem_of_each_case_of_a_batch():
+    """Under `torch.vmap()`, a problem with a black box solves for each case, as in a loop, where no derivatives are asked."""
+    torch = pytest.importorskip("torch")
+    wrapped = black_box(lambda x: np.cos(x) + x**2)
+
+    def solve(p):
+        opti = asb.Opti()
+        x = opti.variable(init_guess=1.0)
+        opti.minimize(wrapped(x) - p * x)
+        return opti.solve(verbose=False)(x)
+
+    p = torch.tensor([0.5, 1.5], dtype=torch.float64)
+    assert torch.vmap(solve)(p).numpy() == pytest.approx([float(solve(q)) for q in p], rel=1e-12)
+
+
 @pytest.mark.parametrize("fd_method", ["forward", "backward", "central", "smoothing"])
 def test_black_box_fd_methods(fd_method):
     """Without second derivatives, all finite-difference methods find the optimum."""

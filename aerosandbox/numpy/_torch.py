@@ -1003,6 +1003,8 @@ def run_at_reference(f: Callable, reference: tuple, args: tuple) -> None:
 
 
 def needs_derivatives(x) -> bool:
+    while torch._C._functorch.is_batchedtensor(x):  # A batch of `torch.vmap()` has the derivatives of its cases
+        x = torch._C._functorch.get_unwrapped(x)
     return (
         (torch.is_grad_enabled() and x.requires_grad)
         or torch._C._functorch.is_functorch_wrapped_tensor(x)
@@ -1046,7 +1048,7 @@ def gradient(f, x: torch.Tensor) -> Array:
 
 
 def _gradient(f, x: torch.Tensor) -> Array:
-    return adopt(torch.func.grad(lambda x: f(adopt(x)))(x))
+    return adopt(_made_here(torch.func.grad(lambda x: f(adopt(x)))(x)))
 
 
 def jacobian(f, x: torch.Tensor, has_aux: bool = False):
@@ -1062,13 +1064,13 @@ def _jacobian(f, x: torch.Tensor, has_aux: bool = False):
         differentiate = torch.func.jacfwd if in_transform else torch.func.jacrev
         # (Their results are plain tensors, whose operators keep none of the rules of `Array`)
         if not has_aux:
-            return adopt(differentiate(lambda x: f(adopt(x)))(x))
+            return adopt(_made_here(differentiate(lambda x: f(adopt(x)))(x)))
         split, join = split_aux(
             lambda x: f(adopt(x)),
             _pytree.tree_flatten,
             lambda layout, leaves: _pytree.tree_unflatten(leaves, layout),
         )
-        jacobian, arrays = differentiate(split, has_aux=True)(x)
+        jacobian, arrays = _made_here(differentiate(split, has_aux=True)(x))
         return adopt(jacobian), join([adopt(a) for a in arrays])
     # PyTorch's own forward mode, one input at a time. (With `jacfwd()`, derivatives of single precision get double.)
     columns, aux = [], None
@@ -1087,7 +1089,21 @@ def _jacobian(f, x: torch.Tensor, has_aux: bool = False):
     return (jacobian, aux) if has_aux else jacobian
 
 
-vectorize = torch.vmap
+def vectorize(f):
+    vectorized = torch.vmap(f)
+    return lambda *args, **kwargs: _made_here(vectorized(*args, **kwargs))
+
+
+def _made_here(result):
+    """
+    `result`, of a transform of PyTorch, such as `torch.func.grad()`, with its tensors known as made here to the `_Inputs`
+    that runs now: no function of PyTorch that it sees gives them, since the transform unwraps them itself, and they would
+    count as tensors from elsewhere, inputs of a root, whose tangents may be NaN where nothing depends on them.
+    """
+    for mode in _modes.active:
+        if isinstance(mode, _Inputs):
+            mode.add_made(_tensors_in(result, []))
+    return result
 
 
 class _Solve(torch.autograd.Function):
@@ -1201,6 +1217,10 @@ class _Inputs(_Mode):
         # Tensors of transforms that begin inside, such as `torch.vmap()`, are made there
         level = torch._C._functorch.maybe_current_level()
         self.level = -1 if level is None else level
+
+    def add_made(self, tensors: list) -> None:
+        self.made.update(map(id, tensors))
+        self.kept += tensors
 
     def adopt(self, x):
         alias = _adopt(x)
@@ -1570,7 +1590,10 @@ class _ForEachCase(torch.autograd.Function):
             try:
                 cases.append(_ForEachCase.apply(f, shapes, *[x if d is None else x.select(d, i) for x, d in zip(inputs, in_dims[2:])]))
             except Exception as error:
-                error.add_note(f"In case {i} of a batch of `torch.vmap()`, of {info.batch_size}.")
+                error.add_note(
+                    f"In case {i} of the {info.batch_size} that `torch.vmap()` ran together: its whole batch, or one chunk with "
+                    "`chunk_size=`."
+                )
                 raise
         if not cases:  # An empty batch
             return tuple(convert_like(np.zeros((0, *s)), inputs).as_subclass(torch.Tensor) for s in shapes), (0,) * len(shapes)
@@ -1752,6 +1775,17 @@ def _unique(x, return_inverse=False):
     return (values, inverse) if return_inverse else values
 
 
+def _power(x1: torch.Tensor, x2) -> torch.Tensor:
+    """
+    `np.power()`: a number as the exponent stays a number, as in `x ** 2`, whose derivatives have no term by the exponent.
+    (As a tensor, PyTorch 2.16 gives NaN for derivatives in forward mode of a gradient where `x <= 0`: of an integer without
+    axes under `torch.vmap()`, and of a float at 0, as in the Lagrangian of an `Opti` with `(x - p) ** 2`.)
+    """
+    if isinstance(x2, (int, float, np.number)) or isinstance(x2, np.ndarray) and x2.ndim == 0:
+        return torch.pow(x1, x2.item() if isinstance(x2, (np.ndarray, np.number)) else x2)
+    return torch.pow(x1, _tensor(x2, x1))
+
+
 def _cross(a, b, axisa=-1, axisb=-1, axisc=-1, axis=None):
     if axis is not None:
         axisa = axisb = axisc = axis
@@ -1843,6 +1877,7 @@ def _take_from_torch(names: str) -> dict:
 
 # Those of one array. Their other arguments are shapes, axes, or options.
 _OF_ONE_ARRAY = dict(
+    power=_power,  # (Its exponent is converted there)
     array=lambda a, dtype=None: _convert(a, dtype).clone(),
     asarray=lambda a, dtype=None: _convert(a, dtype),
     asanyarray=lambda a: a,
@@ -1969,7 +2004,6 @@ _OF_ARRAYS = dict(
     clip=lambda a, a_min=None, a_max=None, *, min=None, max=None: torch.clamp(
         a, a_min if min is None else min, a_max if max is None else max
     ),
-    power=torch.pow,
     equal=torch.eq,
     where=lambda condition, *xy: torch.where(condition.bool(), *xy),
     interp=_interp,

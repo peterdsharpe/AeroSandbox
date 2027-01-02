@@ -230,7 +230,25 @@ def test_torch_vmap_through_solvers(f):
     tiny[1, 0] = 0.01  # Span
     with pytest.raises(asb.Trim.TrimError, match="no trim") as error:
         torch.vmap(f)(torch.tensor(tiny))
-    assert error.value.__notes__ == ["In case 1 of a batch of `torch.vmap()`, of 2."]
+    assert error.value.__notes__ == ["In case 1 of the 2 that `torch.vmap()` ran together: its whole batch, or one chunk with `chunk_size=`."]
+
+
+def test_lifting_line_solves_the_cases_that_its_steps_leave():
+    """
+    In `torch.vmap()`, `LiftingLine` takes a fixed number of steps for the whole batch. Past the stall (here at 18 deg), they
+    don't converge, and that case solves alone, with its numbers: values and gradients of a loop.
+    """
+    torch = pytest.importorskip("torch")
+    p = P[[0, 0]].copy()
+    p[1, 4] = 18.0  # Alpha
+
+    def get_CL(p):
+        return asb.LiftingLine(make_airplane(p), get_op_point(p)).run()["CL"]
+
+    batch = torch.vmap(torch.func.grad_and_value(get_CL))(torch.tensor(p))
+    loop = [torch.func.grad_and_value(get_CL)(q) for q in torch.tensor(p)]
+    for got, expected in zip(batch, map(torch.stack, zip(*loop))):
+        assert torch.allclose(got, expected, rtol=1e-9, atol=1e-12)
 
 
 def make_wing_with_a_step(y):

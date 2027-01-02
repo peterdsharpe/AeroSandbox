@@ -10,7 +10,7 @@ from aerosandbox._files import _path, _to_write
 import aerosandbox.numpy as np
 from aerosandbox import _renamed
 from aerosandbox._callers import _between_user_and_aerosandbox, _is_own_module, _user_stacklevel
-from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, untraced
+from aerosandbox.numpy._dispatch import _has_no_values, call_later, decides_by_values, hold, read_batch, untraced
 from aerosandbox.numpy.typing import PointLike, Vectorizable
 from aerosandbox.optimization.opti import Opti, OptiSol, _get_opti
 from abc import abstractmethod, ABC
@@ -164,6 +164,26 @@ def _solve_later(x, solve: Callable, shapes: tuple) -> tuple:
             return tuple(np.full(shape, np.nan) for shape in shapes)
 
     return call_later(solve_with_numbers, shapes, arrays)
+
+
+def _solve_cases_left(x, root, solve: Callable):
+    """
+    Return `root`, from a fixed number of steps for the whole batch of `torch.vmap()` at once (see `_find_root_near()`),
+    where they converged; in a case where they gave NaN, the first result of `solve(_get_numbers(x))`, a solve with the
+    numbers of that case alone, as in a loop (see `_solve_later()`). A batch whose steps all converged costs one read of
+    the values.
+    """
+    cases = read_batch(root)
+    if cases is None or not np.any(np.isnan(cases)):
+        return root
+
+    def solve_if_left(numbers):
+        x, root = numbers
+        if np.all(np.isfinite(root)):  # The steps converged
+            return (root,)
+        return (np.asarray(solve(x)[0], float),)
+
+    return _solve_later((x, root), solve_if_left, (np.shape(root),))[0]
 
 
 def _is_captured(x) -> bool:
