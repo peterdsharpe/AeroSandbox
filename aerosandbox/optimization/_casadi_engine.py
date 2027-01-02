@@ -1277,6 +1277,56 @@ COMPARISONS = {cas.OP_LE: np.less_equal, cas.OP_LT: np.less, cas.OP_EQ: np.equal
 _symbols = weakref.WeakValueDictionary()  # The input that stands for each symbol that the user made, by its hash
 
 
+def _formula_of_derivatives(y: u.Unsolved, by: list[u.Unsolved], pick: Callable) -> Callable:
+    """
+    For `adopt()` of the derivatives of `y` by the inputs `by`: their formula for arrays of PyTorch and JAX, which
+    differentiates the steps of `y` in that library, as exactly as those steps allow, at every order. `pick(matrix)` takes
+    the entries from the matrix of derivatives, with one row for each element of `y` and one column for each of `by`.
+    """
+    import aerosandbox.numpy as anp
+    from aerosandbox.numpy import _dispatch
+
+    shapes = [np.shape(b.node.value) for b in by]
+    ends = np.cumsum([0, *map(math.prod, shapes)])
+
+    def formula_of(inputs: list[u.Node], shape: tuple) -> Callable:
+        def formula(*values):
+            # The inputs that the derivatives do not depend on, at any value (found here: a walk of the graph of `y`)
+            point = {i.node: i.node.value for i in u.get_inputs([y]) if i.node.library is None}  # (Tensors stand for themselves)
+            point.update({node: anp.reshape(v, np.shape(node.value)) for node, v in zip(inputs, values)})  # (Raveled)
+            like = next((v for v in values if _dispatch.library_of(v) in ("torch", "jax")), None)
+
+            def f(v):
+                parts = {b.node: anp.reshape(v[a:e], s) for b, a, e, s in zip(by, ends[:-1], ends[1:], shapes)}
+                return anp.reshape(u.evaluate(y, {**point, **parts}), -1)
+
+            at = [point.get(b.node, b.node.value) for b in by]
+            if any(_dispatch.library_of(x) is not None for x in at):  # With derivatives of their own
+                start = anp.concatenate([anp.reshape(x, -1) for x in at])
+            else:
+                start = np.concatenate([np.ravel(np.asarray(x, float)) for x in at])
+            if _dispatch.library_of(like) == "torch":
+                # In reverse mode, a row at a time, with values for solvers inside: PyTorch's forward mode, and the backward
+                # pass through it, give NaN where `where()` leaves out a branch that is not finite
+                import torch
+
+                adopt = _dispatch._module("torch").adopt
+                matrix = torch.func.jacrev(lambda v: f(adopt(v)).as_subclass(torch.Tensor), chunk_size=1)(_dispatch.convert_like(start, like))
+            elif _dispatch.library_of(like) == "jax":  # A column at a time, without `vmap()`, so that `hold()` has values
+                import jax
+
+                start = _dispatch.convert_like(start, like)
+                columns = [jax.jvp(f, (start,), (e,))[1] for e in jax.numpy.eye(start.size, dtype=start.dtype)]
+                matrix = jax.numpy.stack(columns, axis=-1)
+            else:
+                matrix = _dispatch.jacobian_of(f, start, like=like)
+            return anp.reshape(pick(matrix), shape)
+
+        return formula
+
+    return formula_of
+
+
 def _adopt_symbol(symbol: cas.MX) -> u.Node:
     """Return the input that stands for a symbol that the user made, as itself."""
     node = _symbols.get(hash(symbol))
@@ -1292,8 +1342,12 @@ def _unflatten(column, shape: tuple[int, int]):
     return column if column.shape == shape else cas.reshape(column, shape[::-1]).T
 
 
-def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
-    """Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none."""
+def adopt(x: cas.MX | cas.DM, formula_of: Callable | None = None) -> u.Unsolved | np.ndarray:
+    """
+    Turn a matrix of CasADi into an array. A column gets one dimension, and a single number none. `formula_of(inputs, shape)`, if
+    given, gives the same for arrays of PyTorch and JAX, of the values of these input nodes (as for derivatives, see
+    `_formula_of_derivatives()`); else an expression of CasADi refuses them.
+    """
     if isinstance(x, cas.SX) and x.is_constant():
         x = cas.DM(x)
     if isinstance(x, cas.SX):
@@ -1340,7 +1394,8 @@ def adopt(x: cas.MX | cas.DM) -> u.Unsolved | np.ndarray:
             "Derivatives by tensors of PyTorch or arrays of JAX do not go through expressions of CasADi."
         )
 
-    step = u.Operation("expression of CasADi", compute, make_graph, refuse)
+    formula = refuse if formula_of is None else formula_of(inputs, shape)
+    step = u.Operation("expression of CasADi", compute, make_graph, formula)
     setattr(step, "laters", _laters_in(x))  # They live as long as it (see `_laters`), as in derivatives by `np.gradient_of()`
     inputs = [u.Unsolved(node) for node in inputs if node is not None]  # (All of them)
     return u.record(step, *[np.ravel(i) if i.ndim > 1 else i for i in inputs])
@@ -1390,8 +1445,11 @@ class _ColumnSweep:
                 _sweeps.discard(self)
         return self.made[i]
 
-    def array(self, i: int) -> u.Unsolved:
-        """The derivatives by element i, as an array that depends on the same inputs as the column."""
+    def array(self, i: int, formula_of: Callable | None = None) -> u.Unsolved:
+        """
+        The derivatives by element i, as an array that depends on the same inputs as the column; for tensors, by
+        `formula_of` (see `adopt()`).
+        """
 
         def make_graph(*columns):
             if all(map(cas.is_equal, columns, self.symbols)):
@@ -1404,9 +1462,11 @@ class _ColumnSweep:
                 "Derivatives by tensors of PyTorch or arrays of JAX do not go through expressions of CasADi."
             )
 
-        step = _Direction("derivatives in CasADi", lambda *values: self.values(*values)[:, i], make_graph, refuse)
+        nodes = [_inputs[hash(symbol)] for symbol in self.symbols]
+        formula = refuse if formula_of is None else formula_of(nodes, (self.column.numel(),))
+        step = _Direction("derivatives in CasADi", lambda *values: self.values(*values)[:, i], make_graph, formula)
         step.sweep, step.direction = self, i
-        inputs = [u.Unsolved(_inputs[hash(symbol)]) for symbol in self.symbols]
+        inputs = [u.Unsolved(node) for node in nodes]
         return u.record(step, *[np.ravel(x) if x.ndim > 1 else x for x in inputs])
 
 
@@ -2354,7 +2414,10 @@ class CasadiEngine(Engine):
         symbols = _get_symbols(x)
         derivatives = _get_jacobian([column], symbols)
         rows, columns = derivatives.sparsity().get_triplet()
-        entries = np.reshape(adopt(derivatives.nz[:]), -1)
+        # With a formula for tensors, too: that of the steps of `y`, differentiated by their library
+        places = np.array(rows, dtype=int) * symbols.numel() + np.array(columns, dtype=int)
+        formula_of = _formula_of_derivatives(y, x, lambda matrix: matrix.reshape(-1)[places]) if type(y) is u.Unsolved else None
+        entries = np.reshape(adopt(derivatives.nz[:], formula_of), -1)
         return np.array(rows, dtype=int), np.array(columns, dtype=int), entries
 
 
@@ -2426,7 +2489,7 @@ class CasadiEngine(Engine):
             return [np.reshape(derivatives, (column.numel(), -1))[:, i] for i in range(symbol.numel())]
         sweep = _ColumnSweep(column, symbol)
         _sweeps.add(sweep)
-        return [sweep.array(i) for i in range(symbol.numel())]
+        return [sweep.array(i, _formula_of_derivatives(y, [x], lambda matrix, i=i: matrix[:, i])) for i in range(symbol.numel())]
 
 
 jacobian = CasadiEngine.jacobian  # For the gradients of `aerosandbox.numpy`

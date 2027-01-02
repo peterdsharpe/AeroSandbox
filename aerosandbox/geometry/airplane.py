@@ -28,7 +28,7 @@ from aerosandbox.geometry.parts import (
 )
 from aerosandbox.common import _check_vectors, _make, _NoValue, _ReadOnlyList, _shape_of_vectors, _user_stacklevel
 from aerosandbox.geometry._common import _check_kind
-from aerosandbox.numpy.typing import Array, ArrayLike, Scalar
+from aerosandbox.numpy.typing import Array, ArrayLike, Scalar, Vectorizable
 import copy
 from pathlib import Path
 
@@ -1520,14 +1520,14 @@ class Airplane(AeroSandboxObject):
 
     @renamed_arguments
     def with_control_deflections(
-        self, *, deflections_deg: dict[str, float]
+        self, *, deflections_deg: Mapping[str, Vectorizable]
     ) -> "Airplane":
         """
         Return a copy of the airplane with the specified control surface deflections applied.
 
         Parameters
         ----------
-        deflections_deg : dict[str, float]
+        deflections_deg : Mapping[str, Vectorizable]
             A dictionary mapping control surface names to deflections.
 
             * Keys: Control surface names. A name that no control surface has is an error.
